@@ -666,12 +666,21 @@ internal class StudyRepository(private val owner: WordsDatabase) {
         }
         val previous = history(wordId)
         val streak = if (correct) previous.takeWhile { it.int("is_correct") == 1 }.size + 1 else 0
-        val suggestion = if (!correct) 1 else if (streak >= owner.settingInt("streakToEasier", 5).coerceAtLeast(1)) -1 else 0
+        // 先读当前难度：难度已经是最低的 0 时不能再降。否则建议写 -1、结果却
+        // 被 coerceAtLeast(0) 钳回 0，结算页会把「0 → 0」统计成「变易」。
+        // 让建议与实际结果从一开始就保持同一个口径。
         val before = difficulty(wordId)
+        val suggestion = when {
+            !correct -> 1
+            streak >= owner.settingInt("streakToEasier", 5).coerceAtLeast(1) && before > 0L -> -1
+            else -> 0
+        }
         val old = one("SELECT * FROM session_word_settlements WHERE session_id=? AND word_id=? AND deleted_at IS NULL", sid, wordId)
         require(old == null || old.int("apply_status") == 0) { "单词已经结算" }
         val manual = old?.int("operation") == 2
-        val adjustment = if (manual) old.int("adjustment") else suggestion
+        // 旧草稿里可能残留手动选的 -1，同样按下限收紧，避免落实时出现无效降档。
+        val adjustment = (if (manual) old.int("adjustment") else suggestion)
+            .let { if (before <= 0L && it < 0) 0 else it }
         val fields = mapOf("apply_status" to 0, "session_id" to sid, "word_id" to wordId, "date" to s["date"],
             "is_correct" to if (correct) 1 else 0, "difficulty_before" to before,
             "difficulty_after" to (before + adjustment).coerceAtLeast(0), "suggested_adjustment" to suggestion,

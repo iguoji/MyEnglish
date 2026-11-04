@@ -299,7 +299,13 @@ class _SettlementSummaryState extends State<SettlementSummary> {
   /// 用户点某行按钮：沿循环切到下一态。
   Future<void> _cycle(int index) async {
     if (_isSavingAdjustment || widget.isBusy) return;
-    final next = _nextAdjust(_adjusts[index]);
+    var next = _nextAdjust(_adjusts[index]);
+    // 难度已经是最低的 0 时不能再降：跳过「变易」这一态，直接落到「不变」。
+    // 否则按钮写着变易、数字却是 0 → 0，顶部统计也会把它算进「变易」。
+    if (widget.items[index].difficultyBefore <= 0 &&
+        next == DifficultyAdjust.down) {
+      next = _nextAdjust(next);
+    }
     setState(() => _isSavingAdjustment = true);
     try {
       await widget.onAdjust?.call(index, next);
@@ -1112,7 +1118,7 @@ const List<SettlementWordItem> _demoItems = [
     word: 'dictionary',
     isCorrect: true,
     usedTime: Duration(seconds: 15),
-    // 难度 0：再点「变易」也不会变成 -1，用来验证下限。
+    // 难度 0：按钮循环会跳过「变易」，用来验证最低档不提供无效降档。
     difficultyBefore: 0,
     streak: 2,
     // 含本轮共 4 轮：上3对、上2对、上1错、本轮对，最右 1 颗空圈。
