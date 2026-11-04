@@ -1,7 +1,7 @@
 name: my_english
 description: "MyEnglish: a local-first personal English vocabulary and review app."
 publish_to: 'none'
-version: 2.4.9+68
+version: 2.4.10+69
 
 environment:
   sdk: ^3.12.2
