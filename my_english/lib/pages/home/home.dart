@@ -1699,11 +1699,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ),
           // 操作栏已经位于列表外部，列表末尾只保留正常呼吸空间即可。
           // 悬浮入口覆盖在列表上方，只给最后一行留出可滚到胶囊上方的余量。
+          // 首页不随键盘压缩页面，输入法会盖住列表底部；把键盘高度一并算进
+          // 末尾留白，最后一行才不会停在键盘下面滚不出来。
           SliverPadding(
             padding: EdgeInsets.only(
               bottom:
                   WordLibraryLayout.learningOverlayExtent +
-                  MediaQuery.paddingOf(context).bottom,
+                  MediaQuery.paddingOf(context).bottom +
+                  MediaQuery.viewInsetsOf(context).bottom,
             ),
           ),
         ],
@@ -1877,6 +1880,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return Scaffold(
       key: _scaffoldKey,
       backgroundColor: AppTokens.of(context).page,
+      // 词库抽屉是首页里一张贴底、固定 88% 屏高的面板。若让 Scaffold 按
+      // 默认行为随键盘压缩页面区域，面板底边会被抬到键盘上沿，顶部连同
+      // 搜索框一起跑出屏幕。这里关掉自动压缩：键盘改为从底部盖上来，
+      // 抽屉里的学习入口与列表末尾留白再各自按真实键盘高度上移。
+      resizeToAvoidBottomInset: false,
       // 右侧抽屉菜单。
       endDrawer: HomeDrawer(
         // 添加单词：先关抽屉再开表单。

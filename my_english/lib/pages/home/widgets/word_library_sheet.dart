@@ -167,10 +167,13 @@ class _WordLibrarySheetState extends State<WordLibrarySheet> {
                         ],
                       ),
                       // 两行入口以面板底部为锚点悬浮，不再挤占列表高度，也没有整条底色。
+                      // 首页不再随键盘压缩页面，键盘会盖住面板下半段；这里按真实
+                      // 键盘高度把入口抬到键盘上沿，避免被输入法压住。
                       Positioned(
                         left: 0,
                         right: 0,
                         bottom:
+                            MediaQuery.viewInsetsOf(context).bottom +
                             MediaQuery.paddingOf(context).bottom +
                             WordLibraryLayout.learningBottom,
                         child: Center(child: widget.learningBar),
