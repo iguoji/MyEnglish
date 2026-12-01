@@ -349,8 +349,17 @@ class _PracticePageState extends State<PracticePage> {
           : (readIndex < 0 ? 0 : readIndex % words.length);
 
       // 默写首词：临时单词优先，否则按轮换规则取第一个。
+      //
+      // 这里有一处曾经出过问题的细节：临时单词（长按词库按钮或点词库行选中的
+      // 那个词）原本是「不受今日已默写表限制」的。结果是——练完 heart、
+      // 结算后 heart 进了今日表，但只要 _load() 再跑一次（改词、删词、导入
+      // 备份都会触发），它又会把 heart 当首词放回来，于是同一个词一天练两遍。
+      //
+      // 现在的规则是：**临时单词也要让位于今日已默写表**。用户明确指定的词
+      // 在当天练过之后就不再自动回到题卡上；真想再练，重新点一次即可
+      // （点选属于用户主动行为，那时会把它的统计和今日表一起重置）。
       Word? first;
-      if (tempWordId != null) {
+      if (tempWordId != null && !_todayDictated.contains(tempWordId)) {
         for (final word in words) {
           if (word.id == tempWordId) {
             first = word;
@@ -358,9 +367,22 @@ class _PracticePageState extends State<PracticePage> {
           }
         }
       }
-      // 今日已默写过的词不再参与轮换；临时单词优先，不受这张表限制。
+      // 兜底按轮换规则取第一个，同样排除今日已默写过的词。
+      //
+      // 这里把节拍一并归零：_load() 意味着词库或统计发生了变化（改词、
+      // 删词、导入备份），此时旧节拍已经对不上新的池子，继续沿用会让
+      // 接下来的几拍都落在不合适的类别上。
+      _dictationTurn = 0;
       first ??= _picker?.pick(0, exclude: _todayDictated)?.word;
       _dictationWord = first;
+      // 留一条选词痕迹：出问题时能直接从日志里看出「为什么挑到了它」，
+      // 不用再靠猜。只在加载（含改词、删词、导入后的重载）时写一次。
+      AppLog.i(
+        'practice',
+        '加载选词 首词=${first?.spelling ?? "无"} '
+            '临时词=${tempWordId ?? "无"} '
+            '今日已练=${_todayDictated.length} 词库=${words.length}',
+      );
       // 数据被抽屉改动后重新加载，题卡必须整体重建，不能保留上一题的完成态。
       _dictationSerial += 1;
       _pendingDictationResult = null;
@@ -607,8 +629,22 @@ class _PracticePageState extends State<PracticePage> {
   /// 左侧词库抽屉和长按词库按钮的搜索面板都走这一条路径，
   /// 保证「临时单词只有一个、选完马上练」的行为完全一致。
   Future<void> _setTempWord(Word chosen) async {
-    await _storage.saveTempWord(chosen.id);
+    final chosenId = chosen.id;
+    await _storage.saveTempWord(chosenId);
     if (!mounted) return;
+    // 用户主动点名要练某个词，就把它从今日已默写表里摘出来。
+    //
+    // 为什么要这一步：今日表的作用是「轮换时不要再挑到它」，而不是
+    // 「今天绝对不许再练」。用户明确点了这个词，说明他就是要现在练；
+    // 如果只把它设成临时单词却不摘表，下一次 _load() 就会因为它已在表里
+    // 而把它换掉，用户会觉得「我刚点的词怎么没了」。
+    //
+    // 反过来，摘表也保证了「练过 → 进表 → 不再自动出现」这条主线索完整：
+    // 只有用户主动点选才能让一个词重新回到题卡上。
+    final removed = chosenId != null && _todayDictated.remove(chosenId);
+    if (removed) {
+      unawaited(_storage.saveTodayDictated(_todayDictated));
+    }
     setState(() {
       _mode = PracticeMode.dictation;
       _dictationTurn = 0;
