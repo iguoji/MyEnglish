@@ -24,19 +24,30 @@ abstract final class PracticeLibraryLayout {
   static const double searchFieldHeight = AppSize.headerRow + AppRadius.rounded;
 
   ///
+  /// 为对齐设置抽屉而均摊到上下两侧的半格补偿。
+  ///
+  /// 设置抽屉顶部那一块（logo 与「应用名 + 版本号」两行并排）比一个 40 高的
+  /// 搜索框要高，所以它下面那条分割线比词库抽屉的滚动区上边框低了 10 像素。
+  /// 要让两条线齐平，就得把这段差值补回去；补在一侧会让搜索框明显偏下或
+  /// 偏上，所以按你说的，上下各分一半（5 像素）。
+  static const double alignNudge = 5;
+
+  ///
   /// 搜索框上方的留白。
   ///
-  /// 取全局基准留白（18）：这一档要让「搜索框下边框」与设置抽屉里
-  /// 「logo 下面那条分割线」落在同一条水平线上。算式见
-  /// [searchBlockHeight]。
-  static const double searchFieldTopGap = AppSpace.pBase;
+  /// 基准留白（18）再加半格补偿（5），合计 23。这样「搜索框上边框」与
+  /// 设置抽屉里 logo 的上边框几乎在同一条线上，肉眼看去两个抽屉的起始
+  /// 节奏一致。
+  static const double searchFieldTopGap = AppSpace.pBase + alignNudge;
 
   ///
   /// 搜索框下方到滚动区上边框的留白。
   ///
-  /// 与设置抽屉里「logo 底部到分割线」的距离同为一档（16），
-  /// 两个抽屉的分段节奏才对得上。
-  static const double searchFieldBottomGap = AppSpace.p3;
+  /// 原来这一档是 16（等于设置抽屉里「版本号底部到分割线」的距离），
+  /// 加上半格补偿后变成 21。补偿加进来之后，这两段距离就不再相等了——
+  /// 但换来的是「滚动区上边框」与「设置抽屉分割线」严格齐平，
+  /// 而后者才是用户左右滑开时真正会去比的那条线。
+  static const double searchFieldBottomGap = AppSpace.p3 + alignNudge;
 
   ///
   /// 搜索图标左右两侧的留白，两侧必须完全相等。
@@ -201,6 +212,22 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
   /// 本帧是否已经安排过首次定位，避免同一帧重复安排回调。
   bool _jumpScheduled = false;
 
+  /// 上一次分组用的输入（词库、统计、搜索词）与它的结果。
+  ///
+  /// 分组要遍历整本词库再排序，词库上千词时是一次实打实的开销。
+  /// 而 build 和定位两处都要读它，抽屉滑入的那几帧里会被反复调用。
+  /// 这里把「输入没变就复用上次结果」记下来，避免同一份数据算好几遍。
+  List<MapEntry<int, List<Word>>>? _groupCache;
+  Object? _groupCacheKey;
+
+  /// 分组结果的缓存键：任何一个输入变了都必须重算。
+  Object get _groupInputKey => (
+    widget.words,
+    _query,
+    widget.stats,
+    widget.words.length,
+  );
+
   @override
   void didUpdateWidget(covariant PracticeLibraryDrawer oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -230,6 +257,9 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
   /// 按难度降序分组。难度为 0 或未设置的词合并成「无难度」，
   /// 这和首页词库的分组口径一致。
   List<MapEntry<int, List<Word>>> get _groups {
+    final key = _groupInputKey;
+    final cached = _groupCache;
+    if (cached != null && _groupCacheKey == key) return cached;
     final map = <int, List<Word>>{};
     for (final word in widget.words) {
       if (!_matches(word)) continue;
@@ -238,18 +268,45 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
     }
     final entries = map.entries.toList()
       ..sort((a, b) => b.key.compareTo(a.key));
+    _groupCache = entries;
+    _groupCacheKey = key;
     return entries;
   }
 
-  /// 安排首次定位；列表还没布局时下一帧会再试，直到成功为止。
+  /// 安排首次定位。
+  ///
+  /// 为什么要等两帧：抽屉是从屏幕左侧滑出来的，第一帧时它还在屏幕外，
+  /// 此时列表虽然已经布局、能算出滚动位置，但用户看到的画面里抽屉正在
+  /// 移动。如果在这一帧就 jumpTo，视觉上就是「抽屉滑到一半，列表里的
+  /// 内容突然跳了一下」——这正是之前不丝滑的原因。
+  ///
+  /// 所以改成：先等首帧布局完成（拿到可用的滚动位置），再等下一帧
+  /// 让抽屉滑入动画推进到可见状态，最后一次性 jumpTo。用户看到的是
+  /// 「抽屉滑出来，当前词已经在正中间」，中间没有可见的跳动。
   void _scheduleInitialJump() {
     if (_didInitialJump || _jumpScheduled || widget.currentWordId == null) {
       return;
     }
     _jumpScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _jumpScheduled = false;
-      _scrollToCurrentWord(animated: false);
+      if (!mounted) {
+        _jumpScheduled = false;
+        return;
+      }
+      // 第一帧：列表已 attach，可以读 position 了。
+      if (!_scrollController.hasClients) {
+        // 还没 attach，下一帧再试（词库很大时可能要多等一两帧）。
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _jumpScheduled = false;
+          if (mounted) _scheduleInitialJump();
+        });
+        return;
+      }
+      // 第二帧：抽屉已经滑出一段，此时瞬时定位不会被看见。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _jumpScheduled = false;
+        if (mounted) _scrollToCurrentWord(animated: false);
+      });
     });
   }
 
@@ -263,12 +320,15 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
     if (!controller.hasClients) return;
     final currentId = widget.currentWordId;
     if (currentId == null) return;
+    // 分组结果先取一次：它在循环里会被反复读，缓存命中后是同一个对象，
+    // 不会每次迭代都重新分组排序。
+    final groups = _groups;
     // 每个分组 = 一个 34 高的吸顶组头 + 若干 36 高的单词行。
     // 高度固定，这里只做加法就能算出目标词中心，不必像普通列表那样
     // 从头逐行测量（那正是打开抽屉卡 1-2 秒的原因）。
     var before = 0.0;
     double? targetCenter;
-    for (final entry in _groups) {
+    for (final entry in groups) {
       final collapsed = _collapsed.contains(entry.key);
       if (!collapsed) {
         final index = entry.value.indexWhere((word) => word.id == currentId);
@@ -400,18 +460,28 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
                     )
                   : Stack(
                       children: [
-                        CustomScrollView(
-                          key: const Key('practice-library-list'),
-                          controller: _scrollController,
-                          slivers: [
-                            for (final entry in groups)
-                              ..._buildGroupSlivers(
-                                entry.key,
-                                entry.value,
-                                textTheme,
-                                tokens,
-                              ),
-                          ],
+                        // 滚动区顶边加一道细线：它同时充当「分割线」和
+                        // 「滚动内容从这里开始」的视觉起点，与设置抽屉里
+                        // 那条分割线是同一个角色、同一档颜色。
+                        Container(
+                          foregroundDecoration: BoxDecoration(
+                            border: Border(
+                              top: BorderSide(color: tokens.border),
+                            ),
+                          ),
+                          child: CustomScrollView(
+                            key: const Key('practice-library-list'),
+                            controller: _scrollController,
+                            slivers: [
+                              for (final entry in groups)
+                                ..._buildGroupSlivers(
+                                  entry.key,
+                                  entry.value,
+                                  textTheme,
+                                  tokens,
+                                ),
+                            ],
+                          ),
                         ),
                         // 自绘滚动条：内置 Scrollbar 只认精确落在滑块上的手势，
                         // 词库上千词时滑块很短，手指一按就落到列表上变成普通滚动。
@@ -811,6 +881,13 @@ class _LibraryScrollThumbState extends State<_LibraryScrollThumb> {
     // 抽屉刚构建、列表还没挂上滚动位置时没有 position 可读，先让出空间，
     // 等列表布局完成后 addListener 的回调会触发重建。
     if (!widget.controller.hasClients) return const SizedBox(width: _hitWidth);
+    // hasClients 只保证「挂了至少一个位置」，但这个位置可能还没有完成
+    // 第一次布局。此时读 maxScrollExtent 会拿到 null，而它的类型是非空的
+    // double，于是直接抛「Null check operator used on a null value」。
+    // 抽屉刚滑出的那一两帧正好是这种状态，所以这里必须再确认一次。
+    if (!widget.controller.position.hasContentDimensions) {
+      return const SizedBox(width: _hitWidth);
+    }
     final position = widget.controller.position;
     // 内容比一屏还短时没有可滚动距离，不画滑块。
     final maxScroll = position.maxScrollExtent;

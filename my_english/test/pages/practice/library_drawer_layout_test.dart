@@ -1,38 +1,94 @@
-// flutter_test 提供测试与断言。
+// material.dart 提供 Widget、Scaffold 等构建测试界面所需的最小件。
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+// flutter_test 提供 Widget 测试环境、断言与坐标测量。
 import 'package:flutter_test/flutter_test.dart';
-// 引入两个抽屉的尺寸表与全局间距令牌。
+// 引入被测量的两个抽屉，以及它们需要的依赖。
 import 'package:my_english/common/design/spaces.dart';
-import 'package:my_english/pages/home/widgets/drawer_layout.dart';
+import 'package:my_english/models/meaning.dart';
+import 'package:my_english/models/word.dart';
+import 'package:my_english/pages/home/widgets/home_drawer.dart';
+import 'package:my_english/pages/practice/services/practice_stats.dart';
 import 'package:my_english/pages/practice/widgets/practice_library_drawer.dart';
+import 'package:my_english/services/word_audio_cache.dart';
+import 'package:my_english/store/settings.dart';
 
 ///
 /// 守住词库抽屉与设置抽屉之间的纵向对齐关系。
 ///
-/// 这两件事都是「肉眼一比才发现不对」的排版问题，静态分析看不出来：
+/// 这件事「肉眼一比才发现不对」，静态分析完全看不出来，所以这里不靠
+/// 算式的估算，而是**把两个抽屉真的渲染出来、量真实坐标**：
 ///
-/// 1. **两个抽屉的分段线必须在同一条水平线上。** 设置抽屉里是 logo 下面
-///    那条分割线，词库抽屉里是滚动区的上边框。用户左右滑开时会来回对比，
-///    差几个像素就很明显。
-/// 2. **单词行不能比分组头还厚。** 早先单词行是 40、分组头是 34，
-///    列表看起来像两种不同规格的控件拼在一起。
+/// - 设置抽屉：logo 下面那条分割线的纵坐标；
+/// - 词库抽屉：滚动区上边框的纵坐标。
+///
+/// 两条线必须严格相等。用户左右滑开时会来回对比，差几个像素就很明显。
+///
+/// 为什么不能只写一个算式断言：设置抽屉顶部那一块是「logo」与
+/// 「应用名 + 版本号」两行并排，它的实际高度取决于字体行高与徽章内边距，
+/// 靠 16 + 42 + 16 这种估算法算出来是 74，而实测是 84。只有真量才准。
 ///
 void main() {
-  group('两个抽屉的纵向节奏', () {
-    test('滚动区上边框与设置抽屉分割线同高', () {
-      // 设置抽屉：logo 上留白 + logo 本身 + 下留白 = 分割线位置。
-      const dividerTop =
-          AppSpace.p3 + HomeDrawerLayout.logoSize + AppSpace.p3;
-      // 词库抽屉：搜索框上留白 + 输入框 + 下留白 = 滚动区上边框。
-      const scrollTop = PracticeLibraryLayout.searchBlockHeight;
-      expect(scrollTop, dividerTop);
-    });
+  testWidgets('滚动区上边框与设置抽屉分割线同高', (tester) async {
+    // 固定一块 400×800 的画布，避免测试环境默认尺寸影响测量。
+    Future<void> mount(Widget child) => tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(width: 400, height: 800, child: child),
+        ),
+      ),
+    );
 
-    test('logo 底到分割线、搜索框底到滚动区，两段距离相等', () {
-      // 设置抽屉那一段：logo 底部之后到分割线。
-      const logoToDivider = AppSpace.p3;
-      // 词库抽屉那一段：搜索框底部之后到滚动区。
-      const fieldToScroll = PracticeLibraryLayout.searchFieldBottomGap;
-      expect(fieldToScroll, logoToDivider);
+    // 先量设置抽屉：第一条分割线就是 logo 下面那条。
+    await mount(
+      HomeDrawer(
+        onAddWord: () {},
+        settings: SettingsStore.inMemory(),
+        cache: WordAudioCache.forTesting(
+          channel: const MethodChannel('test/audio'),
+          progressEvents: const Stream<dynamic>.empty(),
+        ),
+        onImport: () {},
+        onExport: () {},
+        onClearData: () {},
+        onOpenGithub: () {},
+        onCopyEmail: () {},
+        onExportLog: () {},
+      ),
+    );
+    final dividerTop = tester.getTopLeft(find.byType(Divider).first).dy;
+
+    // 再量词库抽屉：滚动区上边框。词库里放一个词，让列表真的建起来。
+    await mount(
+      PracticeLibraryDrawer(
+        words: <Word>[
+          Word(
+            id: 1,
+            spelling: 'alpha',
+            meanings: const <Meaning>[Meaning(pos: 'n.', definition: '甲')],
+          ),
+        ],
+        stats: PracticeStats.fromJson(null),
+        onPick: (_) {},
+        onEdit: (_) {},
+        onDelete: (_) {},
+      ),
+    );
+    final scrollTop = tester
+        .getRect(find.byKey(const Key('practice-library-list')))
+        .top;
+
+    // 两条线必须严格相等，差一个像素都算没对齐。
+    expect(scrollTop, dividerTop);
+  });
+
+  group('搜索框与列表的间距', () {
+    test('为对齐而多出的差值平均分到搜索框上下两侧', () {
+      // 设置抽屉顶部那块比 40 高的搜索框更高，两者相差 10 像素；
+      // 这 10 像素按上下各一半补进搜索框的外边距里。
+      expect(PracticeLibraryLayout.alignNudge * 2, 10);
+      expect(PracticeLibraryLayout.searchFieldTopGap, AppSpace.pBase + 5);
+      expect(PracticeLibraryLayout.searchFieldBottomGap, AppSpace.p3 + 5);
     });
 
     test('搜索图标左右留白是同一个常量', () {
