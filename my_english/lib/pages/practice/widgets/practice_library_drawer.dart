@@ -127,6 +127,59 @@ abstract final class PracticeLibraryLayout {
   ///
   /// 取手指可点的下限：内容再多，滑块也不能细到按不住。
   static const double scrollMinThumb = AppSize.touchTarget;
+
+  ///
+  /// 算出「把第 [indexInGroups] 个分组里的第 [indexInGroup] 行滚到视口正中」
+  /// 需要的滚动偏移。
+  ///
+  /// 这是一个**不依赖渲染**的纯计算：只用到固定行高与分组结构，
+  /// 所以可以在抽屉还没打开、列表还没构建的时候就先算好。
+  /// 这正是「提前定位」的关键——把「算」和「画」拆开，
+  /// 算的部分放到后台，画的时候直接用结果。
+  ///
+  /// [viewportHeight] 是列表可视区的高度。它取决于屏幕尺寸与抽屉内部
+  /// 布局，外层可以在布局完成后用 [PracticeLibraryLayout.viewportHeightOf]
+  /// 估算，也可以用一次实际测量值缓存起来。
+  ///
+  /// 返回 null 表示这个词不在列表里（被搜索过滤掉或所在分组被折叠），
+  /// 或者列表压根不需要滚动。
+  static double? wordOffsetOf({
+    required List<MapEntry<int, List<Word>>> groups,
+    required int wordId,
+    required Set<int> collapsedLevels,
+    required double viewportHeight,
+  }) {
+    // 逐组累加，找到目标词所在的组与行号。
+    var before = 0.0;
+    double? center;
+    for (final entry in groups) {
+      final collapsed = collapsedLevels.contains(entry.key);
+      if (!collapsed) {
+        final index = entry.value.indexWhere((word) => word.id == wordId);
+        if (index >= 0) {
+          // 组头 + 组内前面若干行 + 半行，就是这一行的中线。
+          center =
+              before + sectionHeight + index * wordRowHeight + wordRowHeight / 2;
+          break;
+        }
+      }
+      before +=
+          sectionHeight + (collapsed ? 0 : entry.value.length * wordRowHeight);
+    }
+    if (center == null) return null;
+    // 让这一行的中线对准视口中线；两端会被夹到合法范围（由调用方做）。
+    return center - viewportHeight / 2;
+  }
+
+  ///
+  /// 估算列表可视区的高度。
+  ///
+  /// 抽屉总高减去搜索框那一整块，就是列表能占的高度。
+  /// 抽屉高度等于屏幕高度减去上下安全区，这里只做保守估算：
+  /// 多估一点只会让目标行略微偏上，比少估导致滚不到目标要好。
+  ///
+  static double viewportHeightOf(double screenHeight) =>
+      screenHeight - searchBlockHeight;
 }
 
 ///
@@ -146,6 +199,7 @@ class PracticeLibraryDrawer extends StatefulWidget {
     required this.onEdit,
     required this.onDelete,
     this.currentWordId,
+    this.initialScrollOffset,
     super.key,
   });
 
@@ -160,6 +214,22 @@ class PracticeLibraryDrawer extends StatefulWidget {
   /// 打开抽屉时列表会瞬时定位到这个词并让它居中；抽屉已经打开、
   /// 朗读又自动换词时才可见地滚过去。该词左侧还会多一个绿色小圆点。
   final int? currentWordId;
+
+  ///
+  /// 打开抽屉前就预先算好的滚动偏移。
+  ///
+  /// 为什么需要它：抽屉关闭时 Flutter 根本不会构建里面的列表（实测
+  /// 找不到任何节点），所以「等抽屉打开再定位」必然发生在滑入动画期间，
+  /// 用户会看到内容先停在第 0 行、随后突然跳到中间。
+  ///
+  /// 改成：当前词一确定，外层就用 [PracticeLibraryLayout.wordOffsetOf]
+  /// 在后台把「这个词应该滚到哪」算好，通过本参数传进来。抽屉第一次
+  /// 构建时直接给滚动控制器一个初始偏移，首帧就已经在正确位置，
+  /// 滑入过程中不会有任何跳动。
+  ///
+  /// 为 null 表示外层没算（例如搜索词变化导致列表内容不同），
+  /// 此时退回「打开后再定位」的老路径。
+  final double? initialScrollOffset;
 
   /// 点某一行：外层保存临时单词并切换当前题。
   final ValueChanged<Word> onPick;
@@ -183,7 +253,13 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
   /// Scrollbar 必须和 ListView 绑同一个控制器：如果两边都省略，
   /// 它们会各自去拿系统默认的 PrimaryScrollController，一旦页面里
   /// 还有别的滚动区域也用它，就会报「挂了多个滚动位置」并崩溃。
-  final ScrollController _scrollController = ScrollController();
+  ///
+  /// 初始偏移由外层预先算好传进来：抽屉关闭时列表根本不会被构建，
+  /// 等它打开再定位就只能在滑入动画中途跳一下。这里在创建控制器时
+  /// 就把偏移定好，抽屉第一次布局就落在正确位置。
+  late final ScrollController _scrollController = ScrollController(
+    initialScrollOffset: widget.initialScrollOffset ?? 0,
+  );
 
   /// 被折叠的难度分组。空集合表示全部展开。
   final Set<int> _collapsed = <int>{};
@@ -207,7 +283,10 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
 
   /// 是否已经完成过首次定位。
   /// 首次用 jumpTo 瞬时到位，之后当前词变化才用 animateTo 可见滚动。
-  bool _didInitialJump = false;
+  ///
+  /// 外层传了 [PracticeLibraryDrawer.initialScrollOffset] 时，首帧就已经
+  /// 在正确位置，这里直接置为 true，不再安排任何补定位动作。
+  late bool _didInitialJump = widget.initialScrollOffset != null;
 
   /// 本帧是否已经安排过首次定位，避免同一帧重复安排回调。
   bool _jumpScheduled = false;

@@ -200,6 +200,40 @@ class _PracticePageState extends State<PracticePage> {
       _mode == PracticeMode.dictation &&
       _dictationWord != null;
 
+  ///
+  /// 词库抽屉首帧该滚到哪——当前词确定时就算好，不等抽屉打开。
+  ///
+  /// 为什么必须提前算：抽屉关闭时 Flutter 不会构建里面的列表，所以
+  /// 「打开后再定位」只能发生在滑入动画途中，用户会看到内容先停在第 0 行、
+  /// 再跳到中间。把「算偏移」这一步提前到这里（纯计算，不碰渲染），
+  /// 抽屉第一次构建就能直接落在正确位置，滑入过程中完全不动。
+  ///
+  /// 返回 null 时抽屉退回老路径（打开后自己定位）。
+  double? get _libraryInitialOffset {
+    final currentId = _currentLibraryWordId;
+    if (currentId == null || _words.isEmpty) return null;
+    // 分组口径必须和抽屉里完全一致：按难度降序，难度小于 0 并到 0。
+    final grouped = <int, List<Word>>{};
+    for (final word in _words) {
+      final level = word.difficulty < 0 ? 0 : word.difficulty;
+      grouped.putIfAbsent(level, () => <Word>[]).add(word);
+    }
+    final groups = grouped.entries.toList()
+      ..sort((a, b) => b.key.compareTo(a.key));
+    // 可视区高度按屏幕高度减去搜索框那一块估算；抽屉默认全部展开。
+    final viewport = PracticeLibraryLayout.viewportHeightOf(
+      MediaQuery.sizeOf(context).height,
+    );
+    final raw = PracticeLibraryLayout.wordOffsetOf(
+      groups: groups,
+      wordId: currentId,
+      collapsedLevels: const <int>{},
+      viewportHeight: viewport,
+    );
+    // 负数表示这个词本来就在第一屏里，不需要滚动。
+    return raw == null || raw <= 0 ? 0 : raw;
+  }
+
   /// 当前正在练习的词编号，词库抽屉据此定位并标记绿色圆点。
   /// 默写看当前题，朗读看播放下标；词库为空或下标越界时返回 null。
   int? get _currentLibraryWordId {
@@ -876,6 +910,9 @@ class _PracticePageState extends State<PracticePage> {
           stats: _stats,
           // 打开抽屉时定位到当前词，朗读自动换词时列表跟着可见滚动。
           currentWordId: _currentLibraryWordId,
+          // 首帧偏移：当前词一确定就算好，抽屉打开时直接就位，
+          // 不必等它滑出来再跳一下。
+          initialScrollOffset: _libraryInitialOffset,
           onPick: (word) => unawaited(_setTempWord(word)),
           onEdit: _editWordFromDrawer,
           onDelete: _deleteWordFromDrawer,

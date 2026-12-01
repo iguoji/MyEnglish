@@ -116,4 +116,75 @@ void main() {
       expect(PracticeLibraryLayout.wordRowHeight, 36);
     });
   });
+
+  group('抽屉首帧定位', () {
+    ///
+    /// 这条守住「提前定位」这个优化本身：当前词一确定就算好偏移，
+    /// 抽屉第一次布局就落在正确位置，滑入过程中不会有可见的跳动。
+    ///
+    /// 早先是等抽屉打开、列表建好之后再 jumpTo，那一刻抽屉还在滑入，
+    /// 用户会看到内容先停在第 0 行、随后突然跳到中间。
+    ///
+    testWidgets('传入预计算偏移后，首帧滚动位置就已经就位', (tester) async {
+      // 造 60 个词、分三个难度组，确保目标词在很深的位置。
+      final words = <Word>[
+        for (var i = 1; i <= 60; i += 1)
+          Word(
+            id: i,
+            spelling: 'word$i',
+            difficulty: i % 3,
+            meanings: const <Meaning>[
+              Meaning(pos: 'n.', definition: '释义'),
+            ],
+          ),
+      ];
+      // 按抽屉内部同样的口径分组，算出目标词的偏移。
+      final grouped = <int, List<Word>>{};
+      for (final word in words) {
+        final level = word.difficulty < 0 ? 0 : word.difficulty;
+        grouped.putIfAbsent(level, () => <Word>[]).add(word);
+      }
+      final groups = grouped.entries.toList()
+        ..sort((a, b) => b.key.compareTo(a.key));
+      final offset = PracticeLibraryLayout.wordOffsetOf(
+        groups: groups,
+        wordId: 40,
+        collapsedLevels: const <int>{},
+        viewportHeight: PracticeLibraryLayout.viewportHeightOf(800),
+      );
+      // 这个词确实需要滚动，否则这条用例守不住任何东西。
+      expect(offset, isNotNull);
+      expect(offset! > 0, isTrue);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 400,
+              height: 800,
+              child: PracticeLibraryDrawer(
+                words: words,
+                stats: PracticeStats.fromJson(null),
+                currentWordId: 40,
+                initialScrollOffset: offset,
+                onPick: (_) {},
+                onEdit: (_) {},
+                onDelete: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      // 只泵一帧：此时抽屉还没滑出来，但列表已经应该在正确位置。
+      await tester.pump();
+      final list = tester.widget<CustomScrollView>(
+        find.byKey(const Key('practice-library-list')),
+      );
+      // 首帧的实际滚动位置必须等于预计算值，误差不超过半行。
+      expect(
+        (list.controller!.position.pixels - offset).abs(),
+        lessThan(PracticeLibraryLayout.wordRowHeight / 2),
+      );
+    });
+  });
 }
