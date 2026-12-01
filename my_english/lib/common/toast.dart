@@ -35,8 +35,7 @@ abstract final class ToastLayout {
   ///
   /// 比全站卡片那一档（`AppShadow.cardBlur`）散得多：卡片是「贴在页面上的一张
   /// 纸」，Toast 是「盖在所有界面之上的一层浮层」，影子散开才有那种悬空感。
-  /// 但也远不到词库面板那一档（`WordLibraryLayout.panelShadowBlur`，24）——
-  /// 那是盖满整屏的大面板，这只是一颗小胶囊。
+  /// 但也不到整块大面板那种程度——那是一片盖满整屏的纸，这只是一颗小胶囊。
   static const double capsuleShadowBlur = 8;
 
   ///
