@@ -1,5 +1,8 @@
 // material.dart 提供下拉菜单、手势、容器与文字等基础组件。
 import 'package:flutter/material.dart';
+// foundation.dart 提供 ValueListenable：顶栏那一格时长是「可监听的值」，
+// 页面每秒只更新它，不必让整页重建。
+import 'package:flutter/foundation.dart';
 
 // 引入全局设计令牌与应用名（单一数据源来自 pubspec.yaml）。
 import '../../../common/app_info.dart';
@@ -36,12 +39,20 @@ abstract final class PracticeHeaderLayout {
   static const double height = AppSize.headerRow + AppSpace.p1;
 
   ///
+  /// 上行「应用名」那一行实际占掉的高度。
+  ///
+  /// 字号 14 乘紧凑行距 1.25 得 17.5，而 Flutter 排版会把行盒向上取整到
+  /// 整逻辑像素，也就是 18。这里必须按**取整后**的值来算：按 17.5 算的话，
+  /// 下面那条减法会少留半像素，顶栏在真机上溢出 0.5 像素并冒出红色条纹。
+  static const double upperLineHeight = 18;
+
+  ///
   /// 下行（模式 · 时长 · 对错）那一行的高度。
   ///
-  /// 由上面那条减法算出来：总高 38 − 上行文字行盒 − 两行之间一档缝 = 16。
-  /// 用 18 会溢出 1 像素，顶部就冒出红色错误条纹。
+  /// 由总高减去上行占位与两行之间的缝得来：38 − 18 − 4 = 16。
+  /// 这一行里最高的是 12 号字（按 1.25 行距占 15），16 刚好放得下。
   static const double modeLineHeight =
-      height - AppFont.fs5 * AppLine.lhSm - AppSpace.p1;
+      height - upperLineHeight - AppSpace.p1;
 
   ///
   /// 上下两行文字的行距。
@@ -229,12 +240,18 @@ class PracticeHeader extends StatelessWidget {
                     // 上行：应用名（单一数据源）。
                     // 行高收紧到紧凑那一档：两行文字加一档缝隙正好落在加高后的
                     // 顶栏里，不会撑出 Flutter 的红色溢出提示。
-                    Text(
-                      AppInfo.displayName,
-                      style: textTheme.fs5Bold.copyWith(
-                        height: PracticeHeaderLayout.lineHeight,
+                    SizedBox(
+                      height: PracticeHeaderLayout.upperLineHeight,
+                      child: Align(
+                        alignment: Alignment.center,
+                        child: Text(
+                          AppInfo.displayName,
+                          style: textTheme.fs5Bold.copyWith(
+                            height: PracticeHeaderLayout.lineHeight,
+                          ),
+                          maxLines: 1,
+                        ),
                       ),
-                      maxLines: 1,
                     ),
                     const SizedBox(height: AppSpace.p1),
                     // 下行：模式名 · 今日停留时长 + 下拉箭头。

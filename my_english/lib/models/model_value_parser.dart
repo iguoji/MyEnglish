@@ -10,7 +10,7 @@ int? readOptionalInt(Object? value, String fieldName) {
   if (value is num) return value.toInt();
 
   // 不接受字符串数字，避免上游数据格式错误被静默掩盖。
-  throw FormatException(fieldName + ' 必须是数字，实际值为：' + value.toString());
+  throw FormatException('$fieldName 必须是数字，实际值为：$value');
 }
 
 ///
@@ -66,10 +66,10 @@ List<String> readStringList(Object? value, String fieldName) {
   // 缺失字段视为空数组，调用方无需额外判空。
   if (value == null) return const <String>[];
   // 容器必须是数组结构，普通字符串或对象不能参与后续遍历。
-  if (value is! List) throw FormatException(fieldName + ' 必须是数组');
+  if (value is! List) throw FormatException('$fieldName 必须是数组');
   return List<String>.unmodifiable(
     value.map((item) {
-      if (item == null) throw FormatException(fieldName + ' 不能包含 null');
+      if (item == null) throw FormatException('$fieldName 不能包含 null');
       // 原始字符串直接保留，其他 JSON 标量使用明确文本表示。
       return item.toString();
     }),

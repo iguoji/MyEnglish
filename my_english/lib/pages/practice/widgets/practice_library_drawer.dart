@@ -704,9 +704,6 @@ class _LibraryScrollThumbState extends State<_LibraryScrollThumb> {
   /// 滑块最小高度：内容再多也保证有一截够粗、按得住。
   static const double _minThumbHeight = PracticeLibraryLayout.scrollMinThumb;
 
-  /// 按下时滑块顶部相对列表位置的比例，拖动时用它算出目标滚动位置。
-  double _grabRatio = 0;
-
   /// 按下点相对滑块顶部的偏移，避免拖动时滑块跳一下。
   double _grabOffsetWithinThumb = 0;
 

@@ -255,7 +255,7 @@ class PracticeStorage {
 
   /// 保存今日默写表；覆盖写入，日期用保存当天的日期。
   Future<void> saveTodayDictated(Set<int> ids) =>
-      _writeString(todayDictatedKey, _todayKey() + '|' + ids.join(','));
+      _writeString(todayDictatedKey, '${_todayKey()}|${ids.join(",")}');
 
   /// 保存今天默写答对、答错的次数，日期跟着保存当天走。
   Future<void> saveTodayOutcome(int correct, int wrong) => _writeString(
@@ -330,7 +330,7 @@ class PracticeStorage {
     final now = DateTime.now();
     final month = now.month.toString().padLeft(2, '0');
     final day = now.day.toString().padLeft(2, '0');
-    return now.year.toString() + '-' + month + '-' + day;
+    return '${now.year}-$month-$day';
   }
 }
 

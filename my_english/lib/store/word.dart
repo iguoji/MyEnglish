@@ -185,15 +185,13 @@ List<Word> parseWordMaps(
     final rawWord = rawWords[index];
     // 每个元素必须是 JSON object 或 MethodChannel Map。
     if (rawWord is! Map) {
-      throw FormatException(sourceLabel + ' 第 ' + (index + 1).toString() + ' 个单词必须是对象');
+      throw FormatException('$sourceLabel 第 ${index + 1} 个单词必须是对象');
     }
     try {
       parsed.add(Word.fromMap(Map<Object?, Object?>.from(rawWord)));
     } on FormatException catch (error) {
       // 将内部字段错误包装上文件位置。
-      throw FormatException(
-        sourceLabel + ' 第 ' + (index + 1).toString() + ' 个单词格式错误：' + error.message,
-      );
+      throw FormatException('$sourceLabel 第 ${index + 1} 个单词格式错误：${error.message}');
     }
   }
   // 冻结列表，防止页面直接改变 Store 内部顺序或数量。
