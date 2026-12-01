@@ -5,8 +5,8 @@ import 'package:flutter/material.dart';
 import 'common/app_info.dart';
 // 引入全局主题配置。
 import 'common/theme.dart';
-// 引入首页，作为应用启动后的第一个页面。
-import 'pages/home/home.dart';
+// 引入练习主页，作为应用启动后的第一个页面。
+import 'pages/practice/practice_page.dart';
 // 引入全局设置 Store，MaterialApp 会监听其中的主题变化。
 import 'store/settings.dart';
 
@@ -57,8 +57,8 @@ class MainApp extends StatelessWidget {
             // home 已经给了 MaterialApp，child 不会为空；兜一个空盒子只为类型安全。
             child: child ?? const SizedBox.shrink(),
           ),
-          // 首页和未来页面共享同一个设置对象。
-          home: HomePage(settings: settings),
+          // 练习主页和未来页面共享同一个设置对象。
+          home: PracticePage(settings: settings),
         );
       },
     );

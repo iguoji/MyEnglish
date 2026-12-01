@@ -56,11 +56,15 @@ Future<void> main() async {
   String? packageName;
   String? versionRaw;
   String? buildNumberRaw;
+  // 自定义展示名（中文等包名推导不出来的名字），来自 pubspec 的 display_name 字段。
+  String? customDisplayName;
   // name: my_english / version: 0.22.1+5 形式的简单解析。
   final nameRegex = RegExp(r'^\s*name\s*:\s*([\w_]+)\s*$');
   final versionRegex = RegExp(
     r'^\s*version\s*:\s*([0-9]+(?:\.[0-9]+){0,2})(?:\+([0-9]+))?\s*$',
   );
+  // display_name: 死记硬背（值可带单/双引号，也可不带）。
+  final displayNameRegex = RegExp(r'^\s*display_name\s*:\s*(.+?)\s*$');
   for (final line in lines) {
     // 跳过注释行（以 # 开头）。
     if (line.trimLeft().startsWith('#')) continue;
@@ -74,6 +78,16 @@ Future<void> main() async {
     if (versionMatch != null && versionRaw == null) {
       versionRaw = versionMatch.group(1);
       buildNumberRaw = versionMatch.group(2);
+    }
+    // 抓自定义展示名：先去掉两端可能存在的引号。
+    final displayNameMatch = displayNameRegex.firstMatch(line);
+    if (displayNameMatch != null && customDisplayName == null) {
+      var raw = displayNameMatch.group(1)!.trim();
+      if ((raw.startsWith('"') && raw.endsWith('"')) ||
+          (raw.startsWith("'") && raw.endsWith("'"))) {
+        raw = raw.substring(1, raw.length - 1);
+      }
+      if (raw.isNotEmpty) customDisplayName = raw;
     }
   }
 
@@ -91,8 +105,8 @@ Future<void> main() async {
   final version = versionRaw;
   final buildNumber = buildNumberRaw ?? '0';
 
-  // 5. 展示名约定：包名转 PascalCase。
-  // my_english → MyEnglish；这种规则覆盖大多数情况。
+  // 5. 展示名约定：优先用 pubspec 的 display_name 字段（支持中文），
+  // 没配置时才退回「包名转 PascalCase」的旧规则（my_english → MyEnglish）。
   ///
   /// 将下划线分隔的包名转换成用户可见的 PascalCase 名称。
   ///
@@ -107,6 +121,9 @@ Future<void> main() async {
         .map((s) => s[0].toUpperCase() + s.substring(1).toLowerCase())
         .join();
   }
+
+  // 最终展示名：自定义值优先，否则按旧规则推导。
+  final appDisplayName = customDisplayName ?? displayName(packageName);
 
   // 6. 生成 lib/common/app_info.dart 内容。
   // 头部注释明确说明「本文件由 tools/sync_app_info.dart 生成，请勿手改」。
@@ -130,12 +147,11 @@ class AppInfo {
   ///
   /// 展示名（系统 launcher / Drawer 头部 / MaterialApp.title 用）。
   ///
-  /// 当前约定：包名转 PascalCase。如需自定义展示名（如含空格或特殊字符），
-  /// 在 pubspec.yaml 添加 `display_name: ...` 字段并扩展本脚本。
+  /// 来源：pubspec.yaml 的 `display_name` 字段；未配置时退回包名转 PascalCase。
   ///
   /// @var String
   ///
-  static const String displayName = '${displayName(packageName)}';
+  static const String displayName = '$appDisplayName';
 
   ///
   /// 用户可见版本号（pubspec.yaml `version` 字段的 `X.Y.Z` 段）。
@@ -175,7 +191,7 @@ class AppInfo {
   // 8. 输出同步结果。
   stdout.writeln('已同步：${resolvedOut.path}');
   stdout.writeln('  packageName = $packageName');
-  stdout.writeln('  displayName = ${displayName(packageName)}');
+  stdout.writeln('  displayName = $appDisplayName');
   stdout.writeln('  version     = $version');
   stdout.writeln('  buildNumber = $buildNumber');
 }

@@ -21,6 +21,7 @@ class ChoiceOptionGrid extends StatefulWidget {
     this.wrong = const <String>{},
     this.correct = const <String>{},
     this.enabled = true,
+    this.bottomInset = AppSpace.pBase,
     super.key,
   });
 
@@ -34,6 +35,10 @@ class ChoiceOptionGrid extends StatefulWidget {
   final ValueChanged<String> onTap;
   final String keyPrefix;
   final bool enabled;
+
+  /// 候选区自身底部留白。听音辨义等模块沿用基准间距；默写页把底部安全区
+  /// 交给页面背景色自然形成，因此传 0，避免安全区再加一段间距显得过大。
+  final double bottomInset;
 
   @override
   State<ChoiceOptionGrid> createState() => _ChoiceOptionGridState();
@@ -112,11 +117,11 @@ class _ChoiceOptionGridState extends State<ChoiceOptionGrid> {
       child: AbsorbPointer(
         absorbing: !_canInteract,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(
+          padding: EdgeInsets.fromLTRB(
             AppSpace.pBase,
             AppSpace.p0,
             AppSpace.pBase,
-            AppSpace.pBase,
+            widget.bottomInset,
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,

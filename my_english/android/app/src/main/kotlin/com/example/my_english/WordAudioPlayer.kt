@@ -1647,6 +1647,122 @@ class WordAudioPlayer(
         }
     }
 
+    /**
+     * 朗读任意中文文本（朗读模式用本地 TTS 读单词的中文释义）。
+     *
+     * 与英语单词 TTS 共用同一个引擎、音频焦点和完成回调，只是把语言切成简体中文，
+     * 并把待读文本换成调用方传入的释义。朗读模式会连读三个含义，每个都单独调用
+     * 本方法；新的一次调用会像换词一样打断上一次，不会几句含义叠在一起出声。
+     */
+    fun speakText(text: String, result: MethodChannel.Result) {
+        // 空文本没有可朗读内容，直接回一个明确的参数错误。
+        val normalized = text.trim()
+        if (normalized.isEmpty()) {
+            result.error("AUDIO_ARGUMENT_ERROR", "朗读内容不能为空", null)
+            return
+        }
+        // 与单词播放共用代次计数：后来的朗读请求会让先前的回调失效。
+        requestGeneration += 1
+        val generation = requestGeneration
+
+        // TTS 仍在初始化时把动作暂存，等引擎就绪再继续。
+        // 注意：这条分支里绝不能调用 interruptCurrent——它会把刚传进来的 result
+        // 以「被替换」错误结束掉，而 MethodChannel.Result 只能回传一次，
+        // 待会儿引擎就绪后重试就无法再返回成功了。这里只停声音、不动 result。
+        if (!ttsInitialized) {
+            if (ttsInitializationFailed) {
+                textToSpeech?.stop()
+                result.error(
+                    "AUDIO_TTS_UNAVAILABLE",
+                    "当前设备没有可用的 TTS 引擎，无法朗读中文释义",
+                    null,
+                )
+                return
+            }
+            // 先停掉旧声音，但保留本次 result 等就绪后使用。
+            textToSpeech?.stop()
+            // 清掉旧的 utterance 标记，防止上一段朗读的迟到回调误结束本次请求。
+            pendingTtsUtteranceId = null
+            // 暂存时才把本次 result 记下来：就绪后的回调要靠它把结果返回给 Dart。
+            pendingResult = result
+            pendingTtsRequest = {
+                if (generation == requestGeneration) {
+                    // 走到这里说明引擎已就绪；直接执行朗读主体，跳过再次排队。
+                    speakTextReady(normalized, generation)
+                }
+            }
+            return
+        }
+
+        // 引擎已就绪：正常打断旧请求，再保存本次 result。
+        interruptCurrent("AUDIO_INTERRUPTED", "已开始朗读下一段内容")
+        pendingResult = result
+        speakTextReady(normalized, generation)
+    }
+
+    /**
+     * 真正驱动中文释义朗读的主体；TTS 已确认就绪，只负责选声音、申请焦点并发声。
+     *
+     * 拆出这一段是为了让「初始化完成后再读」的暂存分支能复用，避免重复排队。
+     */
+    private fun speakTextReady(normalized: String, generation: Long) {
+
+        mainHandler.post {
+            if (generation != requestGeneration) return@post
+            try {
+                // 中文释义用简体中文区域；设备没有中文声音时退回引擎默认声音。
+                val locale = Locale.SIMPLIFIED_CHINESE
+                val chineseVoices = textToSpeech?.voices?.toList().orEmpty()
+                    .filter { it.locale.language == locale.language }
+                val voice = chineseVoices.firstOrNull {
+                    !it.isNetworkConnectionRequired
+                } ?: chineseVoices.firstOrNull()
+                if (voice != null) {
+                    textToSpeech?.voice = voice
+                } else {
+                    val languageResult = textToSpeech?.setLanguage(locale)
+                        ?: TextToSpeech.LANG_NOT_SUPPORTED
+                    if (languageResult == TextToSpeech.LANG_MISSING_DATA ||
+                        languageResult == TextToSpeech.LANG_NOT_SUPPORTED
+                    ) {
+                        finishWithError(
+                            "AUDIO_TTS_UNAVAILABLE",
+                            "当前设备没有可用的中文 TTS 引擎，无法朗读释义",
+                        )
+                        return@post
+                    }
+                }
+                textToSpeech?.setAudioAttributes(speechAudioAttributes)
+                if (!requestAudioFocus()) {
+                    finishWithError(
+                        "AUDIO_FOCUS_UNAVAILABLE",
+                        "系统暂时无法取得音频输出，请稍后重试",
+                    )
+                    return@post
+                }
+                val utteranceId = "my_english_zh_${generation}_${System.nanoTime()}"
+                pendingTtsUtteranceId = utteranceId
+                val speakResult = textToSpeech?.speak(
+                    normalized,
+                    TextToSpeech.QUEUE_FLUSH,
+                    Bundle(),
+                    utteranceId,
+                ) ?: TextToSpeech.ERROR
+                if (speakResult != TextToSpeech.SUCCESS) {
+                    pendingTtsUtteranceId = null
+                    finishWithError("AUDIO_TTS_FAILED", "设备 TTS 引擎无法朗读释义")
+                }
+                AppLog.i("audio", "中文释义 TTS 已受理 utterance=$utteranceId")
+            } catch (error: Throwable) {
+                pendingTtsUtteranceId = null
+                finishWithError(
+                    "AUDIO_TTS_FAILED",
+                    error.message ?: "设备 TTS 引擎无法朗读释义",
+                )
+            }
+        }
+    }
+
     /** TTS 成功完成时结束 Dart 的播放 Future。 */
     private fun finishTtsSuccessfully(utteranceId: String) {
         // 旧单词回调到达时不能结束新单词的 Future。

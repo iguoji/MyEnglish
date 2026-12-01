@@ -96,6 +96,7 @@ class HomePage extends StatefulWidget {
     this.fileIo,
     this.sessionStore,
     this.clock = DateTime.now,
+    this.autoOpenDrawer = false,
   });
 
   ///
@@ -120,6 +121,12 @@ class HomePage extends StatefulWidget {
   final SessionStore? sessionStore;
 
   ///
+  /// 打开首页时是否自动弹出右侧设置抽屉。
+  ///
+  /// 练习主页的设置按钮 push 到首页时传 true，让「设置」一步到位；
+  /// 普通启动不传，保持原来的仪表盘首页。
+  final bool autoOpenDrawer;
+
   /// 「现在几点」的取法，首页这一整屏的时间感都从这里来。
   ///
   /// 生活化解释：首页有好几处会看日历——顶部的「早上好 / 晚上好」、单词列表
@@ -371,6 +378,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     // 独立读取未完成会话，不让辅助数据阻塞首页单词列表首屏。
 
     // 跨天后昨天没打完的局挂着没有意义，启动时统一收成「中断」。
+    // 练习主页点「设置」进来时，等首帧渲染完再弹抽屉；Scaffold 此时才建好。
+    if (widget.autoOpenDrawer) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _scaffoldKey.currentState?.openEndDrawer();
+      });
+    }
   }
 
   ///
@@ -1421,9 +1434,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final payload = await _store.exportData();
       // 缩进格式，便于人读与二次编辑。
       final jsonText = const JsonEncoder.withIndent('  ').convert(payload);
-      // 文件名：App 名 + 当前日期，例如 MyEnglish-2026-07-28.json。
+      // 文件名：App 名 + 当前日期，例如 死记硬背-2026-07-28.json。
       final fileName =
-          'MyEnglish-${widget.clock().toIso8601String().substring(0, 10)}.json';
+          '死记硬背-${widget.clock().toIso8601String().substring(0, 10)}.json';
       // 通过系统保存框写出；由原生 SAF 把文本落盘到用户选择的位置。
       final savedUri = await _fileIo.writeExportJson(
         fileName: fileName,
@@ -1450,9 +1463,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     // 先收起抽屉，避免遮挡系统保存框。
     _scaffoldKey.currentState?.closeEndDrawer();
     try {
-      // 文件名：App 名 + 日志 + 当前日期，例如 MyEnglish-日志-2026-09-06.txt。
+      // 文件名：App 名 + 日志 + 当前日期，例如 死记硬背-日志-2026-09-06.txt。
       final fileName =
-          'MyEnglish-日志-${widget.clock().toIso8601String().substring(0, 10)}.txt';
+          '死记硬背-日志-${widget.clock().toIso8601String().substring(0, 10)}.txt';
       // 通过系统保存框导出；用户选择位置并确认后返回真实 Uri。
       final savedUri = await _fileIo.exportLogFile(fileName: fileName);
       // 用户取消保存不提示。

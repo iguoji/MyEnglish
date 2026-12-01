@@ -67,6 +67,13 @@ abstract class WordAudioPlayer {
   ) async {}
 
   ///
+  /// 用本地 TTS 朗读一段文本（朗读模式读中文释义用）。
+  ///
+  /// 默认空实现：测试替身和旧播放器无需覆盖；生产实现走原生中文 TTS。
+  /// [text] 是要朗读的中文文本，原生会在朗读结束时结束 Future。
+  Future<void> speakText(String text) async {}
+
+  ///
   /// 仅更新播放/暂停状态（切换通知栏图标与 ongoing 标记）。
   Future<void> setMediaPlaying(bool isPlaying) async {}
 
@@ -197,6 +204,22 @@ class LocalWordAudioPlayer implements WordAudioPlayer {
       // 使用稳定英文值区分美式与英式缓存目录。
       'accent': accent.storageValue,
     }, randomChannel: true);
+  }
+
+  ///
+  /// 用本地 TTS 朗读一段中文文本；朗读模式读释义时调用。
+  ///
+  /// 想法里这条能力是「如果本地 TTS 可用的话」才做，所以这里把设备没有中文
+  /// 语音包、引擎拒绝等异常全部吞掉——朗读单词本身不受影响，只是不读释义。
+  @override
+  Future<void> speakText(String text) async {
+    try {
+      await _channel.invokeMethod<bool>('speakText', <String, Object?>{
+        'text': text,
+      });
+    } on PlatformException {
+      // 无中文 TTS、被下一次朗读打断等都不算错误：释义朗读是「锦上添花」。
+    }
   }
 
   ///

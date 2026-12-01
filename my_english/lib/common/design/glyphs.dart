@@ -148,6 +148,10 @@ abstract final class AppGlyph {
   /// 下拉选择器的收起箭头（朝下的「v」）。
   static const IconData dropdown = TablerIcons.chevronDown;
 
+  ///
+  /// 顶部模式名与时间之间的小圆点（Tabler 实心圆点图标）。
+  static const IconData dotSeparator = TablerIcons.point;
+
   /// 词库悬浮入口切换学习模块；仅切换玩法，不代表调整排序。
   static const IconData switchModule = TablerIcons.switchHorizontal;
 
@@ -306,6 +310,13 @@ abstract final class AppGlyph {
   /// Tabler 里 `menu` 是三道等长横线、`menu2` 是三道对齐得更规整的横线。
   /// 固定用后者：它在小尺寸下更清楚。
   static const IconData menu = TablerIcons.menu2;
+
+  ///
+  /// 词库列表（左侧带圆点的三行清单）。
+  ///
+  /// 用在练习页左上角：点开的是「单词列表」抽屉，不是导航菜单，
+  /// 所以用清单图标而不是 [menu]，避免看起来像汉堡菜单。
+  static const IconData wordList = TablerIcons.list;
 
   ///
   /// 设置（齿轮）。

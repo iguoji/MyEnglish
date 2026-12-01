@@ -314,6 +314,14 @@ class MainActivity : FlutterActivity() {
                         wordAudioPlayer.play(spelling, accent, result)
                     }
 
+                    // 朗读任意中文文本：朗读模式用它读单词的释义。
+                    // arguments 是 Dart 传来的 Map，取 text 字段。
+                    "speakText" -> {
+                        val payload = call.arguments as? Map<*, *>
+                        val text = payload?.get("text") as? String ?: ""
+                        wordAudioPlayer.speakText(text, result)
+                    }
+
                     // 按 Dart 指定的发音渠道播放当前单词（渠道级缓存，供复习模块轮转重听）。
                     "playChannel" -> {
                         // arguments 对应 Dart 传来的普通 Map。

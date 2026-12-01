@@ -17,12 +17,11 @@ class AppInfo {
   ///
   /// 展示名（系统 launcher / Drawer 头部 / MaterialApp.title 用）。
   ///
-  /// 当前约定：包名转 PascalCase。如需自定义展示名（如含空格或特殊字符），
-  /// 在 pubspec.yaml 添加 `display_name: ...` 字段并扩展本脚本。
+  /// 来源：pubspec.yaml 的 `display_name` 字段；未配置时退回包名转 PascalCase。
   ///
   /// @var String
   ///
-  static const String displayName = 'MyEnglish';
+  static const String displayName = '死记硬背';
 
   ///
   /// 用户可见版本号（pubspec.yaml `version` 字段的 `X.Y.Z` 段）。

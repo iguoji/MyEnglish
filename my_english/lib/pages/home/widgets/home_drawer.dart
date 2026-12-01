@@ -769,9 +769,9 @@ class _SettingsCardState extends State<_SettingsCard> {
                   onTap: (accent) => unawaited(_setAccent(accent)),
                 ),
               ),
-              // 15. 每日复习步进器。
-              _DailyGoalRow(settings: widget.settings),
-              // 16. 连对变易步进器：连续答对多少轮后单词难度自动 -1（默认 5）。
+              // 每日复习目标已取消：练习页顶部改用「今日停留时长」，
+              // 不再有数字进度，这个设置项也就没有意义了。
+              // 连对变易步进器：连续答对多少轮后单词难度自动 -1（默认 5）。
               _StreakToEasierRow(settings: widget.settings),
             ],
           );

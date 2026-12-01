@@ -629,24 +629,18 @@ class _QwertyKeyboardState extends State<QwertyKeyboard> {
               : BorderRadius.circular(_kPanelRadius),
         ),
         // 普通场景保留面板四周的呼吸空间；贴边场景把左右留白交给键盘内部，
-        // 让外层底部区域可以完整铺满屏幕，同时保证按键不会贴住屏幕边缘。
+        // 让外层底部区域可以完整铺满屏幕。
         //
-        // 底部这块单独说明一下：贴边模式（`edgeToEdge: true`）下走的是「键盘面板
-        // 一直延伸到屏幕底边」的设计，外层 SafeArea 能给到的底部安全距离只取决于
-        // 系统手势条——在 Android 三键导航 / 非 edge-to-edge 的设备上 `padding.bottom`
-        // 恒为 0，SafeArea 拿不到任何东西，第三行 zxcvbnm 的下边框就会紧贴屏幕最底。
-        // 这里给一个固定 16 像素的「兜底安全距离」：
-        //   • 手势导航设备：外层 SafeArea 已经让出 24~34，系统 inset + 16 = 40~50，
-        //     看着略宽但不会顶到按键；
-        //   • 三键导航设备：SafeArea 让不出东西，16 像素成为唯一的留白，
-        //     第三行按键终于不再贴着屏幕底缘。
+        // 贴边模式的上下留白刻意不对称：顶部给 p3(16)，第一排按键上方有清楚的
+        // 呼吸感；底部不再留白——外层 SafeArea 的安全区和键盘面板是同一种颜色，
+        // 那段区域本身看起来就是现成的下边距，再叠一层会让下边距明显大于上边距。
         child: Padding(
           padding: widget.edgeToEdge
               ? const EdgeInsets.fromLTRB(
                   AppSpace.p2,
-                  AppSpace.p2,
-                  AppSpace.p2,
                   AppSpace.p3,
+                  AppSpace.p2,
+                  AppSpace.p0,
                 )
               : const EdgeInsets.fromLTRB(
                   AppSpace.p2,

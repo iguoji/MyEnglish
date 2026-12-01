@@ -142,11 +142,13 @@ class AppConfirmDialog extends StatelessWidget {
   /// 三处调用方原本各写了一遍这个判断。
   static Future<bool> show(
     BuildContext context,
-    AppConfirmDialog dialog,
-  ) async {
+    AppConfirmDialog dialog, {
+    bool useRootNavigator = true,
+  }) async {
     final result = await showDialog<bool>(
       context: context,
       builder: (_) => dialog,
+      useRootNavigator: useRootNavigator,
     );
     return result == true;
   }

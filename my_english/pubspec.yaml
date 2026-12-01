@@ -1,5 +1,7 @@
 name: my_english
-description: "MyEnglish: a local-first personal English vocabulary and review app."
+description: "死记硬背: a local-first personal English vocabulary and review app."
+# 应用展示名（单一数据源）：同步脚本会把它写进 app_info.dart。
+display_name: 死记硬背
 publish_to: 'none'
 version: 2.4.10+69
 
