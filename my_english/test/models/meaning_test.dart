@@ -191,14 +191,10 @@ void main() {
       expect(word.meaningCount, 4);
     });
 
-    test('toMap 摊平回数据库形态，toArray 保留分组', () {
+    test('toMap 摊平回数据库形态', () {
       // toMap 交给 MethodChannel，形状必须和数据库一样是一维的。
       final rows = word.toMap()['meanings']! as List<Object?>;
       expect(rows, hasLength(4));
-      // toArray 给人看，按词性分好组。
-      final grouped = word.toArray()['meanings']! as Map<String, Object?>;
-      expect(grouped.keys, <String>['*', 'n.', 'vt.']);
-      expect((grouped['n.']! as List<Object?>), hasLength(2));
     });
   });
 

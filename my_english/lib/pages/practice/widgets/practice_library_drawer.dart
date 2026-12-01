@@ -8,6 +8,80 @@ import '../../../models/word.dart';
 import '../services/practice_stats.dart';
 
 ///
+/// 词库抽屉自己的尺寸表。
+///
+/// 抽屉里只有三种行：搜索框、难度分组头、单词行。三者高度必须能相加，
+/// 因为「打开抽屉时把当前词滚到正中间」是靠固定行高直接算偏移做出来的
+/// （逐行测量正是旧版打开卡一两秒的原因）。所以这些数值必须收在一处。
+///
+abstract final class PracticeLibraryLayout {
+  ///
+  /// 抽屉展开后的宽度。
+  static const double drawerWidth = 300;
+
+  ///
+  /// 顶部搜索框的高度。
+  static const double searchFieldHeight = AppSize.headerRow + AppRadius.rounded;
+
+  ///
+  /// 难度分组头的高度。
+  static const double sectionHeight = AppSize.headerRow;
+
+  ///
+  /// 单词行的高度。
+  static const double wordRowHeight = AppSize.headerRow + AppRadius.rounded;
+
+  ///
+  /// 左滑露出的操作区里，单块色块的宽度（「修改」「删除」各一块）。
+  static const double actionButtonWidth = AppSpace.p5 * 2;
+
+  ///
+  /// 左滑后整行往左移的距离：正好等于两块色块的总宽，操作区才会刚好露完。
+  static const double actionRevealOffset = actionButtonWidth * 2;
+
+  ///
+  /// 当前正在练的那个词左侧的绿色圆点直径。
+  ///
+  /// 它是一颗「状态点」而不是图标，所以不进图标表；取最小间距的一倍，
+  /// 和旁边的文字对齐时不显突兀。
+  static const double currentWordDotSize = AppSpace.p2;
+
+  ///
+  /// 难度徽标的最小边长。
+  ///
+  /// 用最小宽度而不是写死宽度：难度从一位数变成两位数时徽标能自己变宽。
+  static const double levelBadgeSize = AppSpace.p4 - AppRadius.roundedSm;
+
+  ///
+  /// 右侧复习日期列的固定宽度。
+  ///
+  /// 写死宽度让所有行的日期右边缘对齐成一条线；没练过时显示占位符，
+  /// 占位与真实日期一样宽，列宽不会跳。
+  static const double dateColumnWidth = AppSpace.p5 + AppSpace.p2;
+
+  ///
+  /// 左滑多远才算「划开」：小于这个距离当作误触，保持原样。
+  static const double swipeThreshold = AppSpace.p5;
+
+  ///
+  /// 右侧自绘滚动条的命中带宽度。
+  ///
+  /// 整条窄带都能按下跳转：内置 Scrollbar 只认精确落在滑块上的手势，
+  /// 词库上千词时滑块很短，手指一按就落到列表上变成普通滚动。
+  static const double scrollHitWidth = AppSpace.p3 + AppStroke.ring;
+
+  ///
+  /// 滚动条滑块的可视宽度，比命中带窄，居中显示。
+  static const double scrollBarWidth = AppSpace.p1 + AppStroke.thin;
+
+  ///
+  /// 滑块的最小高度。
+  ///
+  /// 取手指可点的下限：内容再多，滑块也不能细到按不住。
+  static const double scrollMinThumb = AppSize.touchTarget;
+}
+
+///
 /// 练习页左侧词库抽屉。
 ///
 /// 内容与 outputs/听音辨义.html 的词库抽屉保持一致：
@@ -76,12 +150,12 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
   double _rowDragDistance = 0;
 
   /// demo 里的抽屉宽度。
-  static const double _drawerWidth = 300;
+  static const double _drawerWidth = PracticeLibraryLayout.drawerWidth;
 
   /// 分组头与单词行的高度，算目标词偏移时按这个累加。
   /// 必须和下面 _buildSectionHeader / _buildWordRow 里的高度保持一致。
-  static const double _sectionHeight = 34;
-  static const double _wordHeight = 40;
+  static const double _sectionHeight = PracticeLibraryLayout.sectionHeight;
+  static const double _wordHeight = PracticeLibraryLayout.wordRowHeight;
 
   /// 是否已经完成过首次定位。
   /// 首次用 jumpTo 瞬时到位，之后当前词变化才用 animateTo 可见滚动。
@@ -229,7 +303,7 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
                 AppSpace.p0,
               ),
               child: SizedBox(
-                height: 40,
+                height: PracticeLibraryLayout.searchFieldHeight,
                 child: TextField(
                   key: const Key('practice-library-search'),
                   controller: _controller,
@@ -411,7 +485,7 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
               children: [
                 const Spacer(),
                 SizedBox(
-                  width: 64,
+                  width: PracticeLibraryLayout.actionButtonWidth,
                   child: Material(
                     color: AppTokens.primary,
                     child: InkWell(
@@ -432,7 +506,7 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
                   ),
                 ),
                 SizedBox(
-                  width: 64,
+                  width: PracticeLibraryLayout.actionButtonWidth,
                   child: Material(
                     color: AppTokens.danger,
                     child: InkWell(
@@ -461,13 +535,19 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
             onHorizontalDragUpdate: (details) =>
                 _rowDragDistance += details.delta.dx,
             onHorizontalDragEnd: (_) {
-              if (_rowDragDistance.abs() < 30) return;
+              if (_rowDragDistance.abs() < PracticeLibraryLayout.swipeThreshold) {
+                return;
+              }
               setState(() => _swipedWord = swiped ? null : word);
             },
             child: AnimatedContainer(
               duration: const Duration(milliseconds: AppDuration.ms160),
               curve: Curves.ease,
-              transform: Matrix4.translationValues(swiped ? -128 : 0, 0, 0),
+              transform: Matrix4.translationValues(
+                swiped ? -PracticeLibraryLayout.actionRevealOffset : 0,
+                0,
+                0,
+              ),
               child: InkWell(
                 key: Key('practice-library-word-$wordKey'),
                 onTap: () {
@@ -493,9 +573,9 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
                       // 当前正在默写或朗读的词：左侧一个绿色小圆点。
                       if (word.id != null && word.id == widget.currentWordId) ...<Widget>[
                         Container(
-                          width: 8,
-                          height: 8,
-                          decoration: BoxDecoration(
+                          width: PracticeLibraryLayout.currentWordDotSize,
+                          height: PracticeLibraryLayout.currentWordDotSize,
+                          decoration: const BoxDecoration(
                             color: AppTokens.success,
                             shape: BoxShape.circle,
                           ),
@@ -515,15 +595,17 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
                       if (level > 0) ...<Widget>[
                         Container(
                           constraints: const BoxConstraints(
-                            minWidth: 22,
-                            maxHeight: 22,
+                            minWidth: PracticeLibraryLayout.levelBadgeSize,
+                            maxHeight: PracticeLibraryLayout.levelBadgeSize,
                           ),
                           padding: const EdgeInsets.symmetric(
                             horizontal: AppSpace.p2,
                           ),
                           alignment: Alignment.center,
                           decoration: BoxDecoration(
-                            color: AppTokens.danger.withValues(alpha: 0.14),
+                            color: AppTokens.danger.withValues(
+                              alpha: AppAlpha.a14,
+                            ),
                             borderRadius: BorderRadius.circular(
                               AppRadius.rounded,
                             ),
@@ -538,7 +620,7 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
                         const SizedBox(width: AppSpace.p2),
                       ],
                       SizedBox(
-                        width: 40,
+                        width: PracticeLibraryLayout.dateColumnWidth,
                         child: Text(
                           _dateOf(word),
                           textAlign: TextAlign.right,
@@ -614,13 +696,13 @@ class _LibraryScrollThumb extends StatefulWidget {
 
 class _LibraryScrollThumbState extends State<_LibraryScrollThumb> {
   /// 右侧命中带宽度：手指落在这一整条里都能按下。
-  static const double _hitWidth = 18;
+  static const double _hitWidth = PracticeLibraryLayout.scrollHitWidth;
 
   /// 可视滑块宽度，比命中带窄，居中显示。
-  static const double _barWidth = 5;
+  static const double _barWidth = PracticeLibraryLayout.scrollBarWidth;
 
   /// 滑块最小高度：内容再多也保证有一截够粗、按得住。
-  static const double _minThumbHeight = 44;
+  static const double _minThumbHeight = PracticeLibraryLayout.scrollMinThumb;
 
   /// 按下时滑块顶部相对列表位置的比例，拖动时用它算出目标滚动位置。
   double _grabRatio = 0;

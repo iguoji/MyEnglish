@@ -10,35 +10,13 @@ int? readOptionalInt(Object? value, String fieldName) {
   if (value is num) return value.toInt();
 
   // 不接受字符串数字，避免上游数据格式错误被静默掩盖。
-  throw FormatException('$fieldName 必须是数字，实际值为：$value');
-}
-
-///
-/// 读取整数列表。
-///
-/// 缺失字段返回空列表；列表中的非数字元素会携带字段名抛出格式异常。
-List<int> readIntList(Object? value, String fieldName) {
-  // 缺失字段视为空列表，调用方无需额外判空。
-  if (value == null) return const <int>[];
-  // 容器必须是数组结构，普通字符串或对象不能参与后续遍历。
-  if (value is! List) throw FormatException('$fieldName 必须是数组');
-
-  // 逐项转换为 int，同时执行严格类型校验。
-  return <int>[
-    for (final item in value)
-      if (item is num)
-        // 原生 Long、JSON int 和 JSON double 统一转换成 Dart int。
-        item.toInt()
-      else
-        // 任一元素不合法就终止解析，避免返回一份不完整的数据。
-        throw FormatException('$fieldName 的元素必须是数字，实际为：$item'),
-  ];
+  throw FormatException(fieldName + ' 必须是数字，实际值为：' + value.toString());
 }
 
 ///
 /// 读取可空日期。
 ///
-/// SQLite 毫秒/秒时间戳、数字文本、`yyyy-MM-dd` 和 ISO 8601 均可解析。
+/// SQLite 毫秒/秒时间戳、数字文本、yyyy-MM-dd 和 ISO 8601 均可解析。
 DateTime? readOptionalDate(Object? value, String fieldName) {
   // 空值和数据库的 0 都表示没有日期，模型中不制造 1970 年。
   if (value == null) return null;
@@ -88,10 +66,10 @@ List<String> readStringList(Object? value, String fieldName) {
   // 缺失字段视为空数组，调用方无需额外判空。
   if (value == null) return const <String>[];
   // 容器必须是数组结构，普通字符串或对象不能参与后续遍历。
-  if (value is! List) throw FormatException('$fieldName 必须是数组');
+  if (value is! List) throw FormatException(fieldName + ' 必须是数组');
   return List<String>.unmodifiable(
     value.map((item) {
-      if (item == null) throw FormatException('$fieldName 不能包含 null');
+      if (item == null) throw FormatException(fieldName + ' 不能包含 null');
       // 原始字符串直接保留，其他 JSON 标量使用明确文本表示。
       return item.toString();
     }),

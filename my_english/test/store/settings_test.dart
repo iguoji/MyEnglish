@@ -26,20 +26,17 @@ void main() {
   test('loads persisted values and writes later changes', () async {
     // 记录 Dart 发给原生的方法和参数。
     final calls = <MethodCall>[];
-    // 注册假 Android SharedPreferences 通道。
+    // 注册假 Android 通道。
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
           // 保存每次调用。
           calls.add(call);
-          // 启动读取返回英式和 Dark；2.0 原生返回 {key: {value, type}} 嵌套结构。
+          // 启动读取返回英式和 Dark；原生返回 {key: {value, type}} 嵌套结构。
           if (call.method == 'getSettings') {
             return <String, Object?>{
               'accent': <String, Object?>{'value': 'british'},
               'theme': <String, Object?>{'value': 'dark'},
-              'definitionSeparator': <String, Object?>{
-                'value': 'full_width_semicolon',
-              },
-              'dailyGoal': <String, Object?>{'value': '35'},
+              'streakToEasier': <String, Object?>{'value': '7'},
             };
           }
           // setter 使用 null 表示保存成功。
@@ -51,17 +48,13 @@ void main() {
     // 启动值正确应用。
     expect(settings.accent, PronunciationAccent.british);
     expect(settings.theme, AppThemePreference.dark);
-    expect(
-      settings.definitionSeparator,
-      DefinitionSeparator.fullWidthSemicolon,
-    );
-    expect(settings.dailyGoal, 35);
-    // 修改回美式、Light 和新的每日目标（分隔符与字号设置已取消，不再可改）。
+    expect(settings.streakToEasier, 7);
+    // 修改回美式、Light 和新的连对阈值。
     await settings.setAccent(PronunciationAccent.american);
     await settings.setTheme(AppThemePreference.light);
-    await settings.setDailyGoal(40);
+    await settings.setStreakToEasier(9);
     // MethodCall 未实现相等运算符，必须使用 flutter_test 的 isMethodCall 匹配器。
-    // 2.0 起原生统一走 setSetting 单方法，参数携带键、值与类型。
+    // 原生统一走 setSetting 单方法，参数携带键、值与类型。
     expect(
       calls[1],
       isMethodCall(
@@ -89,8 +82,8 @@ void main() {
       isMethodCall(
         'setSetting',
         arguments: <String, Object?>{
-          'key': 'dailyGoal',
-          'value': '40',
+          'key': 'streakToEasier',
+          'value': '9',
           'type': 'int',
         },
       ),
@@ -98,26 +91,21 @@ void main() {
     // Store 内存同步更新。
     expect(settings.accent, PronunciationAccent.american);
     expect(settings.theme, AppThemePreference.light);
-    // 分隔符已取消，始终为全角分号。
-    expect(settings.definitionSeparator, DefinitionSeparator.fullWidthSemicolon);
-    expect(settings.dailyGoal, 40);
+    expect(settings.streakToEasier, 9);
     // 释放 ChangeNotifier。
     settings.dispose();
   });
 
   // 未知或空存储值必须安全回退产品默认值。
   test('unknown stored values fall back to american and light', () async {
-    // 返回旧版本可能留下的未知字符串（2.0 的嵌套 {key: {value, type}} 结构）。
+    // 返回旧版本可能留下的未知字符串。
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           channel,
           (call) async => <String, Object?>{
             'accent': <String, Object?>{'value': 'unknown'},
             'theme': <String, Object?>{'value': 'system'},
-            'definitionSeparator': <String, Object?>{
-              'value': 'half_width_comma',
-            },
-            'dailyGoal': <String, Object?>{'value': '-1'},
+            'streakToEasier': <String, Object?>{'value': '-1'},
           },
         );
 
@@ -127,56 +115,43 @@ void main() {
     expect(settings.accent, PronunciationAccent.american);
     // 产品默认主题是 Light，不跟随系统。
     expect(settings.theme, AppThemePreference.light);
-    // 未知或旧版本缺失值回退首次安装的默认分隔符（全角分号）。
-    expect(
-      settings.definitionSeparator,
-      DefinitionSeparator.fullWidthSemicolon,
-    );
-    // 损坏的负数目标回退产品默认值。
-    expect(settings.dailyGoal, 50);
+    // 损坏的负数阈值回退产品默认值。
+    expect(settings.streakToEasier, 5);
     // 释放资源。
     settings.dispose();
   });
 
   // 损坏的旧设置可能保存成字符串，启动时也必须安全回退而不是类型转换崩溃。
-  test('non-numeric stored daily goal falls back to default', () async {
-    // 模拟原生 SharedPreferences 或迁移脚本返回错误类型的 dailyGoal。
+  test('non-numeric stored streak falls back to default', () async {
+    // 模拟原生返回错误类型的 streakToEasier。
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           channel,
-          (call) async => <String, Object?>{'dailyGoal': 'broken'},
+          (call) async => <String, Object?>{'streakToEasier': 'broken'},
         );
 
     // 加载过程应正常完成，不向调用方抛 TypeError。
     final settings = await SettingsStore.load(channel: channel);
-    // 非数值目标按产品默认值 50 恢复。
-    expect(settings.dailyGoal, 50);
+    // 非数值阈值按产品默认值 5 恢复。
+    expect(settings.streakToEasier, 5);
     // 释放 ChangeNotifier 资源。
     settings.dispose();
   });
 
-  // 分隔符枚举必须始终输出三种全角中文标点。
-  test('definition separators expose full-width Chinese symbols', () {
-    // 顿号是默认值。
-    expect(DefinitionSeparator.ideographicComma.symbol, '、');
-    // 逗号必须是中文全角版本。
-    expect(DefinitionSeparator.fullWidthComma.symbol, '，');
-    // 分号必须是中文全角版本。
-    expect(DefinitionSeparator.fullWidthSemicolon.symbol, '；');
-  });
-
-  // 每日复习目标的纯内存模式同样遵守默认值与非负约束。
-  test('daily goal defaults to 50 and never goes negative', () async {
+  // 连对变易阈值至少为 1，不能调到 0 或负数。
+  test('streak to easier never goes below one', () async {
     // 纯内存 Store 即可验证。
     final settings = SettingsStore.inMemory();
-    // 产品默认目标为 50。
-    expect(settings.dailyGoal, 50);
-    // 正常步进 +5。
-    await settings.setDailyGoal(105);
-    expect(settings.dailyGoal, 105);
-    // 负数一律钳制为 0。
-    await settings.setDailyGoal(-5);
-    expect(settings.dailyGoal, 0);
+    // 产品默认阈值为 5。
+    expect(settings.streakToEasier, 5);
+    // 正常步进。
+    await settings.setStreakToEasier(12);
+    expect(settings.streakToEasier, 12);
+    // 0 与负数一律钳制为 1。
+    await settings.setStreakToEasier(0);
+    expect(settings.streakToEasier, 1);
+    await settings.setStreakToEasier(-3);
+    expect(settings.streakToEasier, 1);
     // 释放资源。
     settings.dispose();
   });

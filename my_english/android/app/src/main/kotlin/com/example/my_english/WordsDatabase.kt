@@ -5,52 +5,74 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
-import android.database.sqlite.SQLiteStatement
-import java.io.Closeable
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /**
- * 单词、设置和备份的本地入口；学习过程由 StudyRepository 使用同一连接处理。
- * 新库有独立文件名，原来的 v2 数据库保持原样，升级不删除用户已保存的旧数据。
+ * 单词、设置和备份的本地入口。
+ *
+ * 3.0 之后应用只剩练习页：单词、释义、设置三张表就是全部数据。
+ * 原来的计划、会话、题目、答案、结算整条链路已经随旧界面一起下线。
  */
 class WordsDatabase(context: Context, dbName: String = DATABASE_NAME) :
     SQLiteOpenHelper(context, dbName, null, 1) {
     companion object {
         private const val DATABASE_NAME = "my_english_v3.db"
-        const val LAYER_HARD = 1
-        const val LAYER_STALE = 2
-        internal const val LISTENING_PLAYBACK_KEY = "listeningPlayback"
+
+        /** 业务表清单：备份导入导出都按这个顺序走。 */
+        val tables = listOf("settings", "words", "word_meanings")
+
+        /** 这些列在库里存的是 JSON 文本，导出时还原成数组。 */
+        val arrayColumns = mapOf(
+            "words" to setOf("confusions", "syllables"),
+            "word_meanings" to setOf("confusions"),
+        )
     }
 
-    internal val study by lazy { StudyRepository(this) }
+    override fun onCreate(db: SQLiteDatabase) = createSchema(db)
 
-    override fun onCreate(db: SQLiteDatabase) = StudySchema.create(db)
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        error("没有从结构 $oldVersion 升级到 $newVersion 的规则")
+        error("没有从结构 " + oldVersion + " 升级到 " + newVersion + " 的规则")
     }
 
-    /**
-     * 小题的 options 列（开局时排好的四个候选顺序）是后来加的：旧库没有就补上。
-     *
-     * 刻意不提升结构版本号：版本号一变，装回旧版本时系统会拒绝打开数据库；
-     * 只补一列则新旧版本都能打开，多出的这一列旧版本用不到，已有数据原样保留。
-     */
-    override fun onOpen(db: SQLiteDatabase) {
-        super.onOpen(db)
-        if (db.isReadOnly) return
-        val hasOptions = db.rawQuery("PRAGMA table_info(session_sub_questions)", null).use { cursor ->
-            val name = cursor.getColumnIndexOrThrow("name")
-            var found = false
-            while (cursor.moveToNext()) if (cursor.getString(name) == "options") found = true
-            found
+    /** 建表：三张业务表 + 各自的唯一约束与索引。 */
+    private fun createSchema(db: SQLiteDatabase) {
+        val common = "created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER NULL"
+        val definitions = linkedMapOf(
+            "settings" to """
+                key          TEXT NOT NULL,
+                value        TEXT NOT NULL,
+                type         TEXT NOT NULL CHECK(type IN ('string','int','double','bool','json'))
+            """,
+            "words" to """
+                spelling     TEXT    NOT NULL CHECK(length(trim(spelling)) > 0),
+                difficulty   INTEGER NOT NULL DEFAULT 0 CHECK(difficulty >= 0),
+                confusions   TEXT    NOT NULL DEFAULT '[]',
+                syllables    TEXT    NOT NULL DEFAULT '[]',
+                reviewed_at  INTEGER NULL
+            """,
+            "word_meanings" to """
+                word_id      INTEGER NOT NULL REFERENCES words(id),
+                pos          TEXT    NULL,
+                sub_pos      TEXT    NULL,
+                definition   TEXT    NOT NULL CHECK(length(trim(definition)) > 0),
+                confusions   TEXT    NOT NULL DEFAULT '[]',
+                sort         INTEGER NOT NULL DEFAULT 0
+            """,
+        )
+        for ((table, fields) in definitions) {
+            db.execSQL("CREATE TABLE " + table + " (id INTEGER PRIMARY KEY AUTOINCREMENT, " + fields.trim() + ", " + common + ")")
         }
-        if (!hasOptions) db.execSQL("ALTER TABLE session_sub_questions ADD COLUMN options TEXT NULL")
+        // 唯一约束与索引都只针对有效记录；软删除后允许重新使用同一个设置名。
+        db.execSQL("CREATE UNIQUE INDEX settings_key ON settings(key) WHERE deleted_at IS NULL")
+        db.execSQL("CREATE INDEX words_spelling ON words(spelling COLLATE NOCASE,id) WHERE deleted_at IS NULL")
+        db.execSQL("CREATE INDEX words_difficulty ON words(difficulty DESC,reviewed_at DESC,id) WHERE deleted_at IS NULL")
+        db.execSQL("CREATE INDEX words_reviewed ON words(reviewed_at ASC,difficulty ASC,id) WHERE deleted_at IS NULL")
+        db.execSQL("CREATE INDEX word_meanings_order ON word_meanings(word_id,sort DESC,id) WHERE deleted_at IS NULL")
+        db.execSQL("CREATE INDEX word_meanings_definition ON word_meanings(definition,word_id) WHERE deleted_at IS NULL")
     }
+
     override fun onConfigure(db: SQLiteDatabase) = db.setForeignKeyConstraintsEnabled(true)
 
     /** 共用事务：一组写入全部成功才保存；嵌套业务复用外层事务。 */
@@ -92,11 +114,6 @@ class WordsDatabase(context: Context, dbName: String = DATABASE_NAME) :
         ))
     }
 
-    /** 同一张试卷的大量同类行复用一条已编译语句，仍由外层事务整体提交。 */
-    internal fun batchInserter(table: String, columns: List<String>) = BatchInserter(
-        writableDatabase.compileStatement("INSERT INTO $table (${(columns + listOf("created_at", "updated_at")).joinToString(",")}) VALUES (${marks(columns.size + 2)})"), columns.size,
-    )
-
     internal fun update(table: String, id: Long, fields: Map<String, Any?>): Int =
         writableDatabase.update(table, values(fields + ("updated_at" to System.currentTimeMillis())), "id=?", arrayOf(id.toString()))
 
@@ -112,64 +129,44 @@ class WordsDatabase(context: Context, dbName: String = DATABASE_NAME) :
         }
     }
 
-    /** 首次升级只迁移随身听的编号和位置；之后直接读取固定设置，不加载会话副本。 */
-    fun getSettings(): Map<String, Any?> {
-        study.migrateListeningPlayback()
-        return rows(
-            "SELECT key,value,type FROM settings WHERE deleted_at IS NULL AND key NOT LIKE 'session.%' ORDER BY key",
-        ).associate { it["key"].toString() to mapOf("value" to it["value"], "type" to it["type"]) }
-    }
+    /** 一次读出全部偏好设置。 */
+    fun getSettings(): Map<String, Any?> = rows(
+        "SELECT key,value,type FROM settings WHERE deleted_at IS NULL ORDER BY key",
+    ).associate { it["key"].toString() to mapOf("value" to it["value"], "type" to it["type"]) }
 
     fun setSetting(key: String, value: String, type: String) {
-        require(key.isNotBlank() && !key.startsWith("session.")) { "无效的偏好设置名称" }
+        require(key.isNotBlank()) { "无效的偏好设置名称" }
         if (type == "json") decode(value)
         putSetting(key, value, type)
     }
 
     internal fun putSetting(key: String, value: String, type: String = "json") {
-        require(type in setOf("string", "int", "double", "bool", "json")) { "未知设置类型：$type" }
-        // 内部调用的 JSON 都由 encode 生成；不把刚编码的大副本立即再解码一遍。
+        require(type in setOf("string", "int", "double", "bool", "json")) { "未知设置类型：" + type }
         val old = rows("SELECT id,value,type FROM settings WHERE key=? AND deleted_at IS NULL", listOf(key)).firstOrNull()
         if (old != null && old["value"] == value && old["type"] == type) return
         if (old == null) insert("settings", mapOf("key" to key, "value" to value, "type" to type))
         else update("settings", old.long("id"), mapOf("value" to value, "type" to type))
     }
 
-    internal fun setting(key: String): Any? = rows(
-        "SELECT value FROM settings WHERE key=? AND deleted_at IS NULL", listOf(key),
-    ).firstOrNull()?.get("value")?.toString()?.let(::decode)
-
-    internal fun settingInt(key: String, default: Int): Int = rows(
-        "SELECT value FROM settings WHERE key=? AND deleted_at IS NULL", listOf(key),
-    ).firstOrNull()?.get("value")?.toString()?.toIntOrNull() ?: default
-
-    /** 重置偏好及随身听清单，保留答题会话的历史内容副本。 */
+    /** 重置全部偏好设置。 */
     fun clearSettings() = transaction {
         val now = System.currentTimeMillis()
         writableDatabase.execSQL(
-            "UPDATE settings SET deleted_at=?,updated_at=? WHERE deleted_at IS NULL AND key NOT LIKE 'session.%'",
+            "UPDATE settings SET deleted_at=?,updated_at=? WHERE deleted_at IS NULL",
             arrayOf(now, now),
         )
-        // 明确重置后的空清单也是一种结果，不能下次启动又把旧会话迁回来。
-        putSetting(LISTENING_PLAYBACK_KEY, encode(mapOf("revision" to "empty", "word_ids" to emptyList<Long>())))
     }
 
     fun getAllWords(): List<Map<String, Any?>> = readWords(rows("SELECT * FROM words WHERE deleted_at IS NULL ORDER BY id"))
 
     fun getWordsByIds(ids: List<Long>): List<Map<String, Any?>> = ids.distinct().chunked(800).flatMap { batch ->
-        readWords(rows("SELECT * FROM words WHERE deleted_at IS NULL AND id IN (${marks(batch.size)}) ORDER BY id", batch))
+        readWords(rows("SELECT * FROM words WHERE deleted_at IS NULL AND id IN (" + marks(batch.size) + ") ORDER BY id", batch))
     }
-
-    fun getWordsByMeaningIds(ids: List<Long>): List<Map<String, Any?>> = getWordsByIds(
-        ids.distinct().chunked(800).flatMap { batch -> rows(
-            "SELECT DISTINCT word_id FROM word_meanings WHERE deleted_at IS NULL AND id IN (${marks(batch.size)})", batch,
-        ).map { it.long("word_id") } },
-    )
 
     private fun readWords(source: List<Map<String, Any?>>): List<Map<String, Any?>> {
         if (source.isEmpty()) return emptyList()
         val meanings = source.map { it.long("id") }.chunked(800).flatMap { ids -> rows(
-            "SELECT * FROM word_meanings WHERE deleted_at IS NULL AND word_id IN (${marks(ids.size)}) ORDER BY sort DESC,id", ids,
+            "SELECT * FROM word_meanings WHERE deleted_at IS NULL AND word_id IN (" + marks(ids.size) + ") ORDER BY sort DESC,id", ids,
         ) }.groupBy { it.long("word_id") }
         return source.map { row -> row + mapOf(
             "confusions" to strings(row["confusions"]),
@@ -179,7 +176,8 @@ class WordsDatabase(context: Context, dbName: String = DATABASE_NAME) :
     }
 
     fun createWord(payload: Map<*, *>): Long = transaction {
-        val id = insert("words", wordFields(payload) + ("created_at" to (payload["created_at"] as? Number)?.toLong().let { it ?: System.currentTimeMillis() }))
+        val createdAt = (payload["created_at"] as? Number)?.toLong() ?: System.currentTimeMillis()
+        val id = insert("words", wordFields(payload) + ("created_at" to createdAt))
         writeMeanings(id, payload["meanings"])
         id
     }
@@ -191,6 +189,17 @@ class WordsDatabase(context: Context, dbName: String = DATABASE_NAME) :
         val now = System.currentTimeMillis()
         writableDatabase.execSQL("UPDATE word_meanings SET deleted_at=?,updated_at=? WHERE word_id=? AND deleted_at IS NULL", arrayOf(now, now, id))
         writeMeanings(id, payload["meanings"])
+    }
+
+    /**
+     * 只改难度与复习时间，不碰释义。
+     *
+     * 练习页每次结算只需要动这两个字段。走整词更新会把该词的释义全部软删除
+     * 再重新插入一遍——既慢，又会让含义主键全部变号。这里单独留一条窄通道。
+     */
+    fun updateWordProgress(id: Long, difficulty: Long, reviewedAt: Long?): Int {
+        require(difficulty >= 0) { "难度不能小于零" }
+        return update("words", id, mapOf("difficulty" to difficulty, "reviewed_at" to reviewedAt))
     }
 
     private fun wordFields(payload: Map<*, *>): Map<String, Any?> {
@@ -206,7 +215,7 @@ class WordsDatabase(context: Context, dbName: String = DATABASE_NAME) :
     private fun writeMeanings(wordId: Long, raw: Any?) {
         val meanings = raw as? List<*> ?: emptyList<Any?>()
         for ((index, value) in meanings.withIndex()) {
-            val row = value as? Map<*, *> ?: error("第 ${index + 1} 条含义格式不正确")
+            val row = value as? Map<*, *> ?: error("第 " + (index + 1) + " 条含义格式不正确")
             val definition = row["definition"]?.toString()?.trim().orEmpty()
             require(definition.isNotEmpty()) { "含义不能为空" }
             insert("word_meanings", mapOf(
@@ -221,49 +230,16 @@ class WordsDatabase(context: Context, dbName: String = DATABASE_NAME) :
         val now = System.currentTimeMillis()
         update("words", id, mapOf("deleted_at" to now))
         writableDatabase.execSQL("UPDATE word_meanings SET deleted_at=?,updated_at=? WHERE word_id=? AND deleted_at IS NULL", arrayOf(now, now, id))
-        // 计划在下次获取时补缺；已开局内容和历史结算都继续保留。
     }
 
     fun saveWordSyllables(id: Long, raw: Any?) { update("words", id, mapOf("syllables" to textArray(raw))) }
 
-    /**
-     * 两层选词，排序逐项对应《功能描述.md》「优选单词」那一节。
-     *
-     * 难词层：难度降 → 含义数降 → 含义字数降 → 复习时间降 → 字母升 → 编号升
-     * 久词层：复习时间升 → 含义数升 → 含义字数升 → 难度升 → 字母升 → 编号升
-     *
-     * 两层的口味是**相反的**：难词层要「又难又重」的，含义越多、释义越长的越先挑；
-     * 久词层要「又轻又久」的，含义越少越短、越久没复习的越先挑。
-     *
-     * 生活化解释：这两行原来把后三项整段写反了（都写成了 DESC），于是「难词」
-     * 挑出来的是释义最多最长的词，「久词」也不再优先含义少的。更早的版本还漏掉了
-     * 含义数和字数这两项，只看难度。40/60 的配额一直是对的，坏的是配额里挑谁。
-     *
-     * 复习时间升序时 NULL 排最前，这是 SQLite `ASC` 的默认行为，正好满足
-     * 「从没复习过的久词优先」——不需要额外写 `NULLS FIRST`。
-     */
-    fun pickWords(limit: Int, exclude: List<Long>, layer: Int): List<Long> {
-        if (limit <= 0) return emptyList()
-        // 字母序、编号序两层共用，拼在 ORDER BY 末尾，不重复写进各层分支。
-        val order = if (layer == LAYER_HARD)
-            "w.difficulty DESC,meaning_count DESC,meaning_length DESC,w.reviewed_at DESC"
-        else "w.reviewed_at ASC,meaning_count ASC,meaning_length ASC,w.difficulty ASC"
-        // 排除列表在内存中过滤，避免大词库自测超过 SQLite 的参数个数上限。
-        val excluded = exclude.toHashSet()
-        return rows("""
-            SELECT w.id,COUNT(m.id) AS meaning_count,COALESCE(SUM(length(trim(m.definition))),0) AS meaning_length
-            FROM words w LEFT JOIN word_meanings m ON m.word_id=w.id AND m.deleted_at IS NULL
-            WHERE w.deleted_at IS NULL GROUP BY w.id
-            ORDER BY $order,w.spelling COLLATE NOCASE ASC,w.id ASC
-        """.trimIndent()).asSequence().map { it.long("id") }.filterNot { it in excluded }.take(limit).toList()
-    }
-
-    /** 完整备份保持十一张表、原始编号和毫秒时间；包含软删除行以保留历史关联。 */
+    /** 完整备份：三张表、原始编号和毫秒时间；包含软删除行以保留历史关联。 */
     fun exportData(): Map<String, Any?> = transaction {
         linkedMapOf<String, Any?>("version" to 3, "time_unit" to "milliseconds").apply {
-            for (table in StudySchema.tables) put(table, rows("SELECT * FROM $table ORDER BY id").map { row ->
+            for (table in tables) put(table, rows("SELECT * FROM " + table + " ORDER BY id").map { row ->
                 row.mapValues { (column, value) ->
-                    if (column in (StudySchema.arrayColumns[table] ?: emptySet()) && value != null) decode(value.toString()) else value
+                    if (column in (arrayColumns[table] ?: emptySet()) && value != null) decode(value.toString()) else value
                 }
             })
         }
@@ -271,61 +247,43 @@ class WordsDatabase(context: Context, dbName: String = DATABASE_NAME) :
 
     /**
      * 导入先校验整份结构，再在一个事务内替换。
-     * 任何字段、外键或快照有问题都整体回滚，绝不悄悄跳过坏行后报告成功。
+     * 任何字段或外键有问题都整体回滚，绝不悄悄跳过坏行后报告成功。
      */
     fun importData(data: Map<*, *>) {
         require((data["version"] as? Number)?.toInt() == 3) { "请导入新版格式（version=3），旧备份需要先转换" }
         require(data["time_unit"] == null || data["time_unit"] == "milliseconds") { "时间单位必须为 milliseconds" }
         val prepared = linkedMapOf<String, List<Map<String, Any?>>>()
-        for (table in StudySchema.tables) {
-            val source = data[table] as? List<*> ?: error("备份缺少 $table 数组")
-            val columns = rows("PRAGMA table_info($table)").map { it["name"].toString() }.toSet()
+        for (table in tables) {
+            val source = data[table] as? List<*> ?: error("备份缺少 " + table + " 数组")
+            val columns = rows("PRAGMA table_info(" + table + ")").map { it["name"].toString() }.toSet()
             prepared[table] = source.mapIndexed { index, value ->
-                val row = value as? Map<*, *> ?: error("$table 第 ${index + 1} 行不是对象")
-                require(row.keys.all { it is String && it in columns }) { "$table 第 ${index + 1} 行含未知字段" }
+                val row = value as? Map<*, *> ?: error(table + " 第 " + (index + 1) + " 行不是对象")
+                require(row.keys.all { it is String && it in columns }) { table + " 第 " + (index + 1) + " 行含未知字段" }
                 val result = row.entries.associate { it.key.toString() to it.value }.toMutableMap()
-                require((result["id"] as? Number)?.toLong()?.let { it > 0 } == true) { "$table 第 ${index + 1} 行编号无效" }
-                for (column in StudySchema.arrayColumns[table] ?: emptySet()) {
+                require((result["id"] as? Number)?.toLong()?.let { it > 0 } == true) { table + " 第 " + (index + 1) + " 行编号无效" }
+                for (column in arrayColumns[table] ?: emptySet()) {
                     // 完整恢复保留原顺序和重复元素；音节等列表不能按候选词去重。
                     if (result[column] != null) result[column] = textArray(result[column])
                 }
                 for (column in listOf("created_at", "updated_at", "deleted_at", "reviewed_at")) {
-                    if (column in columns && result[column] != null) require(result[column] is Number && (result[column] as Number).toDouble() == (result[column] as Number).toLong().toDouble()) { "$table.$column 必须是毫秒整数" }
+                    if (column in columns && result[column] != null) require(result[column] is Number && (result[column] as Number).toDouble() == (result[column] as Number).toLong().toDouble()) { table + "." + column + " 必须是毫秒整数" }
                 }
-                if ("date" in columns) require(validDate(result["date"]?.toString().orEmpty())) { "$table 的日期无效" }
                 if (table == "settings" && result["type"] == "json") decode(result["value"]?.toString() ?: error("设置缺少 value"))
                 result
             }
         }
-        study.clearSnapshotCache()
-        try {
-            transaction {
-                // 会话与大题互相指向当前题目，整个事务结束时统一检查这些引用。
-                writableDatabase.execSQL("PRAGMA defer_foreign_keys = ON")
-                for (table in StudySchema.tables.asReversed()) writableDatabase.delete(table, null, null)
-                for ((table, source) in prepared) for (row in source) insert(table, row)
-                require(rows("PRAGMA foreign_key_check").isEmpty()) { "备份存在无法对应的编号" }
-                study.validateImportedData()
-            }
-        } finally {
-            // 校验期间可能读取导入数据；即使事务撤回，也不能沿用那份内存副本。
-            study.clearSnapshotCache()
+        transaction {
+            writableDatabase.execSQL("PRAGMA defer_foreign_keys = ON")
+            for (table in tables.asReversed()) writableDatabase.delete(table, null, null)
+            for ((table, source) in prepared) for (row in source) insert(table, row)
+            require(rows("PRAGMA foreign_key_check").isEmpty()) { "备份存在无法对应的编号" }
         }
     }
 
-    /** 清空是明确的维护操作；同时清掉偏好及会话快照，旧 v2 文件不受影响。 */
+    /** 清空是明确的维护操作；三张表整库替换。 */
     fun clearAll() = transaction {
-        study.clearSnapshotCache()
         writableDatabase.execSQL("PRAGMA defer_foreign_keys = ON")
-        for (table in StudySchema.tables.asReversed()) writableDatabase.delete(table, null, null)
-    }
-
-    fun localDateString(millis: Long = System.currentTimeMillis()): String =
-        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(millis))
-
-    internal fun validDate(text: String): Boolean {
-        if (!Regex("\\d{4}-\\d{2}-\\d{2}").matches(text)) return false
-        return runCatching { SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }.parse(text) != null }.getOrDefault(false)
+        for (table in tables.asReversed()) writableDatabase.delete(table, null, null)
     }
 }
 
@@ -356,27 +314,3 @@ internal fun textArray(raw: Any?): List<String> {
 /** 候选与单次答案按文本去重；不要用于需要保留重复项的有序资料。 */
 internal fun strings(raw: Any?): List<String> =
     textArray(raw).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-
-/** 批量写入只替换参数，省去每道题重复生成 SQL 和 ContentValues。 */
-internal class BatchInserter(private val statement: SQLiteStatement, private val count: Int) : Closeable {
-    private val createdAt = System.currentTimeMillis()
-    fun add(values: List<Any?>): Long {
-        require(values.size == count)
-        statement.clearBindings()
-        for ((index, value) in values.withIndex()) {
-            val at = index + 1
-            when (value) {
-                null -> statement.bindNull(at)
-                is Boolean -> statement.bindLong(at, if (value) 1 else 0)
-                is Byte, is Short, is Int, is Long -> statement.bindLong(at, (value as Number).toLong())
-                is Number -> statement.bindDouble(at, value.toDouble())
-                is List<*>, is Map<*, *> -> statement.bindString(at, encode(value))
-                else -> statement.bindString(at, value.toString())
-            }
-        }
-        statement.bindLong(count + 1, createdAt)
-        statement.bindLong(count + 2, createdAt)
-        return statement.executeInsert().also { check(it > 0) { "试卷保存失败" } }
-    }
-    override fun close() = statement.close()
-}

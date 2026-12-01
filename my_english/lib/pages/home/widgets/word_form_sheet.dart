@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import '../../../common/theme.dart';
 
 // 首页专属尺寸表：本组件的宽高从这里取名字，数值继承设计令牌总表。
-import 'home_layout.dart';
+import 'drawer_layout.dart';
 // Meaning 与 Word 是表单产出的数据模型。
 import '../../../models/meaning.dart';
 import '../../../models/word.dart';

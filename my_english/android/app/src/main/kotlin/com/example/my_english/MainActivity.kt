@@ -130,16 +130,12 @@ class MainActivity : FlutterActivity() {
                         wordsDatabase.getAllWords()
                     }
 
-                    // 只回刷本次复习涉及的单词，避免重新加载整库。
+                    // 按主键批量读取单词；练习页刷新单个词时用。
                     "getWordsByIds" -> runDatabaseCall(result) {
-                        wordsDatabase.getWordsByIds(readLongList(call.arguments, "getWordsByIds"))
-                    }
-
-                    // 按含义主键反查所属单词；看义选词恢复会话时用。
-                    "getWordsByMeaningIds" -> runDatabaseCall(result) {
-                        wordsDatabase.getWordsByMeaningIds(
-                            readLongList(call.arguments, "getWordsByMeaningIds"),
-                        )
+                        val ids = (call.arguments as? List<*>)?.map {
+                            (it as? Number)?.toLong() ?: error("getWordsByIds 的编号必须是数字")
+                        } ?: error("getWordsByIds 参数必须是数组")
+                        wordsDatabase.getWordsByIds(ids)
                     }
 
                     // 新增单词；主体与含义在同一个事务里写入，返回自增主键。
@@ -172,49 +168,17 @@ class MainActivity : FlutterActivity() {
                         null
                     }
 
-                    // 按复习规则挑单词；layer 决定用「难度优先」还是「久未复习优先」。
-                    "pickWords" -> runDatabaseCall(result) {
-                        val payload = call.arguments as? Map<*, *> ?: error("pickWords 缺少参数")
-                        wordsDatabase.pickWords(
-                            (payload["limit"] as? Number)?.toInt() ?: error("pickWords 缺少 limit"),
-                            readLongList(payload["exclude"] ?: emptyList<Any?>(), "pickWords.exclude"),
-                            (payload["layer"] as? Number)?.toInt() ?: WordsDatabase.LAYER_STALE,
+                    // 只改难度与复习时间，不碰释义：练习页结算走这条窄通道。
+                    "updateWordProgress" -> runDatabaseCall(result) {
+                        val payload = call.arguments as? Map<*, *> ?: error("updateWordProgress 缺少参数")
+                        wordsDatabase.updateWordProgress(
+                            readLong(call.arguments, "id", "updateWordProgress"),
+                            (payload["difficulty"] as? Number)?.toLong()
+                                ?: error("updateWordProgress 缺少 difficulty"),
+                            (payload["reviewed_at"] as? Number)?.toLong(),
                         )
                     }
 
-                    // 学习业务共用一个数据库入口，完整操作在同一队列中执行。
-                    "resolvePlan",
-                    "getPlan",
-                    "getLatestWordSet",
-                    "createStudySession",
-                    "getSession",
-                    "getActiveSession",
-                    "getLatestSession",
-                    "getCompletedDailySession",
-                    "getTodaySessionStates",
-                    "updateSessionProgress",
-                    "submitStudyAnswer",
-                    "retryStudyGroup",
-                    "saveQuestionDistractors",
-                    "prepareSettlement",
-                    "upsertSettlementDraft",
-                    "updateSettlementDraft",
-                    "getSettlementDrafts",
-                    "finishSession",
-                    "finalizeSessionSettlement",
-                    "recoverPendingSettlements",
-                    "settleStaleSessions",
-                    "abortActiveSessions",
-                    "getSessionRecords",
-                    "getTodayReviewedWordCount",
-                    "getTodayReviewedWordIds",
-                    "getDailyCounts",
-                    "getDailyDurations",
-                    "getMonthlyCounts" -> runDatabaseCall(
-                        result, StudyOpenTiming.from(call.arguments, "channel_${call.method}"),
-                    ) {
-                        wordsDatabase.study.call(call.method, call.arguments as? Map<*, *> ?: emptyMap<String, Any?>())
-                    }
 
                     // ---- 导入 / 导出 / 清空 -----------------------------
 
@@ -573,12 +537,11 @@ class MainActivity : FlutterActivity() {
     /** 把数据库动作放入单线程队列，并把结果安全送回 Android 主线程。 */
     private fun runDatabaseCall(
         result: MethodChannel.Result,
-        timing: StudyOpenTiming? = null,
         action: () -> Any?,
     ) {
         // 复用统一后台桥接，仅替换执行器和业务错误码。
         runBackgroundCall(databaseExecutor, result, "WORD_DATABASE_ERROR", action,
-            backgroundReply = true, timing = timing)
+            backgroundReply = true)
     }
 
     /**
@@ -594,23 +557,6 @@ class MainActivity : FlutterActivity() {
     private fun readLong(arguments: Any?, field: String, method: String): Long {
         val payload = arguments as? Map<*, *> ?: error("$method 缺少参数")
         return (payload[field] as? Number)?.toLong() ?: error("$method 缺少有效 $field")
-    }
-
-    /**
-     * 把 MethodChannel 传来的动态数组收窄成 Long 列表。
-     *
-     * Dart 的 int 过通道后可能是 Int 也可能是 Long，统一按 Number 读取；
-     * 只要有一项不是数字就整体报错，绝不静默丢弃单词。
-     *
-     * @param value Dart 传来的原始数组。
-     * @param field 字段名，仅用于拼出可读的错误信息。
-     * @return 全部转换成功的单词主键列表。
-     */
-    private fun readLongList(value: Any?, field: String): List<Long> {
-        val list = value as? List<*> ?: error("$field 必须是数组")
-        return list.map { item ->
-            (item as? Number)?.toLong() ?: error("$field 必须全部是数字")
-        }
     }
 
     /** 把普通磁盘动作放入独立单线程队列，并把结果安全送回 Android 主线程。 */
@@ -630,7 +576,6 @@ class MainActivity : FlutterActivity() {
         errorCode: String,
         action: () -> Any?,
         backgroundReply: Boolean = false,
-        timing: StudyOpenTiming? = null,
     ) {
         fun deliver(callback: () -> Unit) {
             // MethodChannel.Result 支持任意线程回调；大试卷的编码也留在数据库线程。
@@ -643,14 +588,10 @@ class MainActivity : FlutterActivity() {
             // executor.execute 类似把耗时任务投递到后台 worker。
             executor.execute {
                 try {
-                    timing?.mark("dequeued")
                     // 在指定后台线程执行真正动作。
                     val value = action()
-                    timing?.mark("action_finished")
-                    // 数据回复在后台编码，避免一张大试卷占住界面的动画帧。
+                    // 数据回复在后台编码，避免大结果占住界面的动画帧。
                     deliver { result.success(value) }
-                    timing?.mark("reply_sent")
-                    timing?.write()
                 } catch (exception: Throwable) {
                     // 原生通道出错也写进单日日志，避免「哪里坏了」只能靠真机 logcat 查。
                     AppLog.e(errorCode, exception.message ?: exception.javaClass.simpleName)

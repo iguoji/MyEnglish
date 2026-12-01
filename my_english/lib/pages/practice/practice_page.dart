@@ -13,7 +13,8 @@ import 'package:url_launcher/url_launcher.dart';
 // 引入全局设计令牌与 Toast。
 import '../../common/theme.dart';
 import '../../common/toast.dart';
-// 引入单词模型、发音服务与口音设置。
+// 引入单词模型、含义分隔符常量与发音服务。
+import '../../models/meaning.dart';
 import '../../models/word.dart';
 import '../../services/word_audio.dart';
 import '../../services/word_audio_cache.dart';
@@ -36,15 +37,27 @@ import 'widgets/reading_view.dart';
 import 'widgets/practice_library_drawer.dart';
 
 ///
+/// 朗读模式每个词读几遍。
+///
+/// 3.0 之后朗读不提供设置项：随身听已经下线，朗读是固定节奏的跟读。
+/// 写在这里而不是散在 build 里，是为了让「这个数字是刻意的产品决定」
+/// 这件事有个落脚点。
+const int kReadingRepeat = 3;
+
+///
+/// 朗读模式两遍之间停几秒。
+const int kReadingIntervalSeconds = 2;
+
+///
 /// 练习主页：App 打开后看到的第一个页面。
 ///
-/// 界面按 demo 的骨架：顶栏两行（应用名 + 模式 · 进度⌄）+ 词库难度分布条
-/// + 一张大卡片。顶栏下拉切「默写 / 朗读」两种玩法：
+/// 界面骨架：顶栏两行（应用名 + 模式 · 时长⌄）+ 词库难度分布条 + 一张大卡片。
+/// 顶栏下拉切「默写 / 朗读」两种玩法：
 /// - 默写：按久/难/错轮换选词，听音拼写、逐条选释义，答完后由「下一题」推进。
-/// - 朗读：按列表顺序循环，每词读 3 遍间隔 2 秒，再读 3 个中文释义。
+/// - 朗读：按列表顺序循环，每词读固定几遍、间隔固定秒数，再读几条中文释义。
 ///
-/// 词库与设置不在这里重做：左上/右上按钮 push 到已有首页，
-/// 那里有完整的词库管理、导入导出和设置抽屉。
+/// 词库与设置不在这里重做：左上按钮滑出词库抽屉，右上按钮滑出设置抽屉，
+/// 两者都在当前页内展开，不新开页面。
 class PracticePage extends StatefulWidget {
   ///
   /// 依赖都可以注入，方便测试；正式 App 全部使用默认值。
@@ -154,14 +167,11 @@ class _PracticePageState extends State<PracticePage> {
 
   String _timeDate = '';
 
-  /// 把秒数格式化成 HH:MM:SS，给顶栏显示。
-  String get _elapsedText {
-    final seconds = _moduleSeconds[_modeKey] ?? 0;
-    final hours = seconds ~/ 3600;
-    final minutes = (seconds % 3600) ~/ 60;
-    final rest = seconds % 60;
-    return '${hours.toString().padLeft(2, '0')}:${minutes.toString().padLeft(2, '0')}:${rest.toString().padLeft(2, '0')}';
-  }
+  /// 当前模式已停留的秒数；顶栏那一格数字直接监听它。
+  ///
+  /// 用 ValueNotifier 而不是 setState：计时器每秒都会变一次，
+  /// 但变的是同一个数字，没必要让整页跟着重建。
+  final ValueNotifier<int> _elapsedSeconds = ValueNotifier<int>(0);
 
   /// 当前模式在存储表里对应的键。
   String get _modeKey =>
@@ -169,9 +179,6 @@ class _PracticePageState extends State<PracticePage> {
 
   /// 朗读：当前下标。
   int _readIndex = 0;
-
-  /// 朗读：是否正在播放。
-  bool _readPlaying = false;
 
   /// 发音中的词（喇叭波纹状态）。
   bool _isPlaying = false;
@@ -207,7 +214,14 @@ class _PracticePageState extends State<PracticePage> {
   void initState() {
     super.initState();
     _store = widget.store ?? LocalWordStore.instance;
-    _settings = widget.settings ?? SettingsStore.inMemory();
+    // 设置必须由 App 根部注入（启动时已从数据库读过）。
+    // 这里不再回退到 inMemory：那样一旦调用方漏传，所有设置改动都只改内存、
+    // 不落盘，而且界面上完全看不出来。
+    final injected = widget.settings;
+    if (injected == null) {
+      throw StateError('PracticePage 必须传入已加载的 SettingsStore');
+    }
+    _settings = injected;
     _audioPlayer = widget.audioPlayer ?? LocalWordAudioPlayer();
     _storage = widget.storage ?? const PracticeStorage();
     _fileIo = widget.fileIo ?? const LocalFileIo();
@@ -215,6 +229,9 @@ class _PracticePageState extends State<PracticePage> {
     // 设置抽屉就在本页，口音等改动要立刻反映到顶栏与发音。
     _settings.addListener(_handleSettingsChanged);
     // 每秒给当前模式累加停留时长；每 10 秒落一次盘，避免频繁写设置表。
+    //
+    // 这里刻意不调 setState：顶栏只显示一个 HH:MM:SS，每秒重建整页会让
+    // 难度条、题卡、词库抽屉全部跟着重算一遍。改成只刷新那一格数字。
     _timeDate = _todayKey();
     _timeTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
@@ -226,13 +243,14 @@ class _PracticePageState extends State<PracticePage> {
         _todayDictated = <int>{};
         _todayCorrect = 0;
         _todayWrong = 0;
+        _elapsedSeconds.value = 0;
         unawaited(_storage.saveModuleTime(_moduleSeconds));
         unawaited(_storage.saveTodayDictated(_todayDictated));
         unawaited(_storage.saveTodayOutcome(_todayCorrect, _todayWrong));
       }
-      setState(
-        () => _moduleSeconds[_modeKey] = (_moduleSeconds[_modeKey] ?? 0) + 1,
-      );
+      final next = (_moduleSeconds[_modeKey] ?? 0) + 1;
+      _moduleSeconds[_modeKey] = next;
+      _elapsedSeconds.value = next;
       _timeSaveTick += 1;
       if (_timeSaveTick >= 10) {
         _timeSaveTick = 0;
@@ -248,36 +266,44 @@ class _PracticePageState extends State<PracticePage> {
   }
 
   ///
-  /// 一次性加载词库、统计表、朗读续播位置、临时单词、今日默写表和停留时长。
+  /// 一次性加载词库与练习数据。
+  ///
+  /// 只发两个请求：一个读词库，一个读 settings（练习数据全在那张表里，
+  /// 由 [PracticeStorage.readSnapshot] 一次取回）。原来的写法是六个方法
+  /// 各查一次 getSettings，启动时等于把同一张表读了六遍。
   Future<void> _load() async {
     try {
       final results = await Future.wait<Object?>(<Future<Object?>>[
         _store.getAll(),
-        _storage.readStats(),
-        _storage.readReadingIndex(),
-        _storage.readTempWord(),
-        _storage.readTodayDictated(),
-        _storage.readModuleTime(),
-        _storage.readTodayOutcome(),
+        _storage.readSnapshot(),
       ]);
       final words = results[0] as List<Word>;
-      final stats = results[1] as PracticeStats;
-      final readIndex = results[2] as int;
-      final tempWordId = results[3] as int?;
-      final todayDictated = results[4] as Set<int>;
-      final moduleTime = results[5] as Map<String, int>;
-      final todayOutcome = results[6] as ({int correct, int wrong});
+      final snapshot = results[1] as PracticeSnapshot;
       if (!mounted) return;
+
+      // 统计表里可能还留着已经被删掉的单词，顺手清一遍再落盘，
+      // 免得那段 JSON 只增不减、越存越大。
+      final liveIds = <int>{
+        for (final word in words)
+          if (word.id != null) word.id!,
+      };
+      final stats = snapshot.stats;
+      if (stats.retainOnly(liveIds)) {
+        unawaited(_storage.saveStats(stats));
+      }
 
       _words = words;
       _stats = stats;
-      _todayDictated = todayDictated;
-      _moduleSeconds = moduleTime;
-      _todayCorrect = todayOutcome.correct;
-      _todayWrong = todayOutcome.wrong;
+      _todayDictated = snapshot.todayDictated;
+      _moduleSeconds = snapshot.moduleTime;
+      _elapsedSeconds.value = snapshot.moduleTime[_modeKey] ?? 0;
+      _todayCorrect = snapshot.todayOutcome.correct;
+      _todayWrong = snapshot.todayOutcome.wrong;
+      final readIndex = snapshot.readingIndex;
+      final tempWordId = snapshot.tempWordId;
       _picker = WordPicker(allWords: words, stats: stats);
-      // 和首页一样，把当前词表交给离线语音缓存服务，否则抽屉里的
-      // 「离线语音」拿不到词表，点击后什么也不会发生。
+      // 把当前词表交给离线语音缓存服务，否则抽屉里的「离线语音」
+      // 拿不到词表，点击后什么也不会发生。
       unawaited(
         WordAudioCache.instance.setWordList(
           words.map((word) => word.spelling).toList(),
@@ -339,10 +365,11 @@ class _PracticePageState extends State<PracticePage> {
     setState(() {
       _mode = mode;
       _isPlaying = false;
-      _readPlaying = false;
       // 切模式时丢掉未结算的默写结果，避免回来后误结算旧题。
       _pendingDictationResult = null;
     });
+    // 顶栏显示的是「当前模式」的累计时长，切模式要立刻换成另一格。
+    _elapsedSeconds.value = _moduleSeconds[_modeKey] ?? 0;
   }
 
   ///
@@ -445,9 +472,21 @@ class _PracticePageState extends State<PracticePage> {
     _pendingDictationResult = null;
 
     final current = _dictationWord;
-    if (current == null) return null;
+    if (current == null) {
+      // 结算前当前词被清空（词库被导入或清空），这一笔没有可写入的对象。
+      AppLog.i('practice', '默写结算跳过：当前词已不存在 wordId=${pending.wordId}');
+      return null;
+    }
     // 可空判断要写完整，Dart 才会把 current 提升为非空 Word。
-    if (current.id != pending.wordId) return null;
+    if (current.id != pending.wordId) {
+      // 结算 await 期间当前词被换掉（词库抽屉里改词或删词都会触发重载），
+      // 此时不能把结果记到另一个词头上，只能丢弃并留下痕迹。
+      AppLog.i(
+        'practice',
+        '默写结算跳过：当前词已换成 ${current.id}，待结算的是 ${pending.wordId}',
+      );
+      return null;
+    }
     final Word word = current;
 
     final now = DateTime.now();
@@ -470,8 +509,12 @@ class _PracticePageState extends State<PracticePage> {
     final settled = word.copyWith(difficulty: difficulty, reviewedAt: now);
 
     try {
-      // 先落单词主表，再落统计表；两处都是本地通道，失败时留日志。
-      await _store.update(settled);
+      // 只改难度与复习时间：释义不动，含义主键也不会跟着变号。
+      await _store.updateProgress(
+        pending.wordId,
+        difficulty: difficulty,
+        reviewedAt: now,
+      );
       _stats.record(
         pending.wordId,
         correct: pending.correct,
@@ -489,7 +532,8 @@ class _PracticePageState extends State<PracticePage> {
       unawaited(_storage.saveTodayOutcome(_todayCorrect, _todayWrong));
       AppLog.i(
         'practice',
-        '默写结算 ${settled.spelling} correct=${pending.correct} difficulty=${word.difficulty}->$difficulty',
+        '默写结算 ${settled.spelling} correct=${pending.correct} '
+            'difficulty=${word.difficulty}->$difficulty',
       );
       return settled;
     } catch (error) {
@@ -860,7 +904,7 @@ class _PracticePageState extends State<PracticePage> {
               children: [
                 PracticeHeader(
                   mode: _mode,
-                  elapsedText: _elapsedText,
+                  elapsedSeconds: _elapsedSeconds,
                   todayCorrect: _todayCorrect,
                   todayWrong: _todayWrong,
                   onModeChanged: _onModeChanged,
@@ -926,15 +970,15 @@ class _PracticePageState extends State<PracticePage> {
         key: const ValueKey<String>('reading'),
         words: _words,
         index: readingIndex,
-        // 想法里固定每词 3 遍、间隔 2 秒。
-        repeat: 3,
-        intervalSeconds: 2,
+        // 朗读是固定的跟读节奏，不提供设置项：
+        // 每词 3 遍、每遍间隔 2 秒，和随身听当年的默认值一致。
+        repeat: kReadingRepeat,
+        intervalSeconds: kReadingIntervalSeconds,
         accent: _settings.accent,
-        // 释义连接符与随身听共用同一份设置，两处读出来的句子才一致。
-        definitionSeparator: _settings.definitionSeparator.symbol,
+        // 释义连接符是全站统一常量，两处读出来的句子才一致。
+        definitionSeparator: kDefinitionSeparator,
         audioPlayer: _audioPlayer,
         onIndexChanged: _onReadIndexChanged,
-        onPlayingChanged: (playing) => setState(() => _readPlaying = playing),
         // 卡片左上角的历史圆点和上次默写时间。
         recentResults: readingId == null
             ? const <bool>[]
@@ -964,7 +1008,7 @@ class _PracticePageState extends State<PracticePage> {
       // 含义选择阶段要从整本词库挑干扰项，口音与分隔符来自用户设置。
       allWords: _words,
       accentLabel: _settings.accent.label,
-      definitionSeparator: _settings.definitionSeparator.symbol,
+      definitionSeparator: kDefinitionSeparator,
       isPlaying: _isPlaying,
       onPlayTap: _playDictationAudio,
       onCompleted: _onDictationCompleted,
@@ -982,6 +1026,7 @@ class _PracticePageState extends State<PracticePage> {
     // 退出前把最后不足 10 秒的累计也落盘。
     unawaited(_storage.saveModuleTime(_moduleSeconds));
     _settings.removeListener(_handleSettingsChanged);
+    _elapsedSeconds.dispose();
     super.dispose();
   }
 }

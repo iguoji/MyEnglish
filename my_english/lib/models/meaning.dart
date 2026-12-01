@@ -112,18 +112,6 @@ class Meaning {
   };
 
   ///
-  /// 返回替换了混淆含义的副本；模型不可变，改动一律通过复制表达。
-  Meaning withConfusions(List<String> next) => Meaning(
-    id: id,
-    wordId: wordId,
-    pos: pos,
-    subPos: subPos,
-    definition: definition,
-    confusions: List<String>.unmodifiable(next),
-    sort: sort,
-  );
-
-  ///
   /// 返回按表单结果编辑后的副本，供「修改单词」提交时使用。
   Meaning copyWith({String? pos, String? subPos, String? definition}) =>
       Meaning(
@@ -137,6 +125,17 @@ class Meaning {
         sort: sort,
       );
 }
+
+///
+/// 拼接同词性多条中文释义时使用的分隔符。
+///
+/// 3.0 之后这个分隔符不再提供设置项：全站统一用中文全角分号，和 Tabler
+/// 中文排版里「并列项之间用分号」的习惯一致。原先那个
+/// 「顿号 / 逗号 / 分号」三选一的枚举已随设置项一起删除。
+///
+/// 用它而不是到处写字面量：默写题卡、朗读卡、随身听正文三处拼接释义，
+/// 换一次符号要改的地方只有这一行。
+const String kDefinitionSeparator = '；';
 
 ///
 /// 「既及物又不及物」的合并词性。

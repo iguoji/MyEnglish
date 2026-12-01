@@ -316,6 +316,33 @@ class AppTokens {
   static const Color keyPanelBorder = Color(0x0F000000);
 
   ///
+  /// 难度分布条的六档色阶：难度 0 到 5 及以上。
+  ///
+  /// 这是全站唯一一组「色相本身就承载信息」的颜色——绿是没难度的新词，
+  /// 越往后越暖、越难。它不属于任何语义角色（不是成功、不是警告、不是危险），
+  /// 所以不收进 [AppTokens] 的明暗两套里，而是作为固定色阶放在静态成员上：
+  /// 六段颜色压在各自的彩色底上、配白字，明暗主题下都成立。
+  ///
+  /// 取值全部来自 Tabler 色板（green / indigo / yellow / orange / red / purple）。
+  ///
+  /// 用在：练习页顶栏下方的词库难度分布条。
+  static const List<Color> difficultyScale = <Color>[
+    Color(0xFF40C057),
+    Color(0xFF4C6EF5),
+    Color(0xFFFCC419),
+    Color(0xFFFD7E14),
+    Color(0xFFFA5252),
+    Color(0xFFBE4BDB),
+  ];
+
+  ///
+  /// 难度分布条里相邻两段之间那道细分隔线。
+  ///
+  /// 白色压 40% 透明度：底色本身就是六种彩色，白线在半透明下才不会盖过色块，
+  /// 只是把两段「切开」。
+  static const Color difficultySegmentDivider = Color(0x66FFFFFF);
+
+  ///
   /// 浅色令牌，与设计稿浅色 CSS 变量一致。
   static const AppTokens light = AppTokens._(
     page: Color(0xFFF6F8FB),

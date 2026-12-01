@@ -7,8 +7,8 @@ import 'package:flutter/material.dart';
 // 引入设计稿色板令牌。
 import '../../../common/theme.dart';
 
-// 首页专属尺寸表：本组件的宽高从这里取名字，数值继承设计令牌总表。
-import 'home_layout.dart';
+// 抽屉与表单共用的尺寸表：本组件的宽高从这里取名字，数值继承设计令牌总表。
+import 'drawer_layout.dart';
 // 引入应用元信息常量（pubspec.yaml 单一数据源同步生成的版本号与展示名）。
 import '../../../common/app_info.dart';
 // 引入全局 Toast 工具，层级高于 Drawer/BottomSheet。
@@ -32,12 +32,12 @@ import '../../../services/word_audio_cache.dart';
 /// 8. 清空数据（红色危险样式）
 /// 9. 分割线
 /// 10. “学习设置”分区标题（字号小 2px）
-/// 11~15. 卡片包裹：口语发音 + 单词分隔 + 每日复习
+/// 11~12. 卡片包裹：口语发音 + 连对变易
 /// 16. 页脚：Github 图标 + 邮箱图标 + 日志导出图标（居左、有间隔）
 ///
 class HomeDrawer extends StatelessWidget {
   ///
-  /// 各入口的动作全部由首页注入，抽屉自身不包含业务逻辑。
+  /// 各入口的动作全部由练习页注入，抽屉自身不包含业务逻辑。
   const HomeDrawer({
     required this.onAddWord,
     required this.settings,
@@ -52,7 +52,7 @@ class HomeDrawer extends StatelessWidget {
   });
 
   ///
-  /// 点击“添加单词”后由首页打开单词表单。
+  /// 点击“添加单词”后由练习页打开单词表单。
   final VoidCallback onAddWord;
 
   ///
@@ -64,15 +64,15 @@ class HomeDrawer extends StatelessWidget {
   final WordAudioCache cache;
 
   ///
-  /// 点击“数据导入”后由首页弹出文件选择器读取 JSON。
+  /// 点击“数据导入”后由练习页弹出文件选择器读取 JSON。
   final VoidCallback onImport;
 
   ///
-  /// 点击“数据导出”后由首页把本地数据写出为 JSON 文件。
+  /// 点击“数据导出”后由练习页把本地数据写出为 JSON 文件。
   final VoidCallback onExport;
 
   ///
-  /// 点击“清空数据”后由首页弹出二次确认，确认后清空全部本地数据。
+  /// 点击“清空数据”后由练习页弹出二次确认，确认后清空全部本地数据。
   final VoidCallback onClearData;
 
   ///
@@ -84,7 +84,7 @@ class HomeDrawer extends StatelessWidget {
   final VoidCallback onCopyEmail;
 
   ///
-  /// 点击页脚日志图标后的动作：由首页直接弹系统保存框导出单日日志。
+  /// 点击页脚日志图标后的动作：由练习页直接弹系统保存框导出单日日志。
   final VoidCallback onExportLog;
 
   ///
@@ -385,7 +385,7 @@ class _AddWordButton extends StatelessWidget {
   const _AddWordButton({required this.onTap});
 
   ///
-  /// 点击动作，由首页决定行为。
+  /// 点击动作，由练习页决定行为。
   final VoidCallback onTap;
 
   ///
@@ -444,7 +444,7 @@ class _AddWordButton extends StatelessWidget {
 /// 抽屉里的“离线语音”入口：左侧图标+文案，右侧居右显示缓存百分比。
 ///
 /// 点击后会在下方展开一条整行圆角进度条，并触发后台批量缓存词库全部单词的
-/// 双口音音频；缓存进度由 [WordAudioCache] 单例实时推送，因此关闭抽屉回到首页
+/// 双口音音频；缓存进度由 [WordAudioCache] 单例实时推送，因此关闭抽屉回到练习页
 /// 后任务继续，重新打开即见最新百分比。组件只通过 ListenableBuilder 监听服务，
 /// 自身不持有任何后台状态。
 ///
@@ -584,7 +584,7 @@ class _DrawerItem extends StatelessWidget {
   final String label;
 
   ///
-  /// 点击动作，由首页决定行为。
+  /// 点击动作，由练习页决定行为。
   final VoidCallback onTap;
 
   ///
@@ -674,7 +674,7 @@ class _SectionLabel extends StatelessWidget {
 }
 
 ///
-/// 设置卡片：包裹口语发音 + 单词分隔 + 每日复习（11~15 项）。
+/// 设置卡片：包裹口语发音 + 连对变易两行。
 ///
 /// 卡片有 padding、无边框、有背景色（tokens.expand），圆角 8。
 /// 背景用 tokens.expand（比 tokens.sub 更浅），让选择器轨道 tokens.sub 可见，
@@ -758,9 +758,8 @@ class _SettingsCardState extends State<_SettingsCard> {
             children: [
               // 11. 口语发音 + 美/英分段选择器。
               _SettingRow(
-                // 改名为“口语发音”。
                 label: '口语发音',
-                // 卡片内行间分隔线。
+                // 卡片里下面还有「连对变易」一行，这里画分隔线把两行隔开。
                 showDivider: true,
                 // 卡片内横向收到一档常规间隙（`p2`）；卡片自己已有一档 `pBase` 边距对齐标题。
                 horizontalPadding: AppSpace.p2,
@@ -769,8 +768,6 @@ class _SettingsCardState extends State<_SettingsCard> {
                   onTap: (accent) => unawaited(_setAccent(accent)),
                 ),
               ),
-              // 每日复习目标已取消：练习页顶部改用「今日停留时长」，
-              // 不再有数字进度，这个设置项也就没有意义了。
               // 连对变易步进器：连续答对多少轮后单词难度自动 -1（默认 5）。
               _StreakToEasierRow(settings: widget.settings),
             ],
@@ -783,7 +780,7 @@ class _SettingsCardState extends State<_SettingsCard> {
 
 ///
 /// 三种设置控件共用的轨道宽度，让口语发音/单词分隔/每日复习视觉等宽。
-/// 数值取自首页尺寸表的 [HomeDrawerLayout.controlWidth]，这里只是给本文件
+/// 数值取自尺寸表的 [HomeDrawerLayout.controlWidth]，这里只是给本文件
 /// 起一个短名字，四处引用读起来更利落。
 const double _kSettingControlWidth = HomeDrawerLayout.controlWidth;
 
@@ -857,140 +854,6 @@ class _AccentControl extends StatelessWidget {
             ),
         ],
       ),
-    );
-  }
-}
-
-///
-/// 每日复习目标行：- 数值 +，三元素放进 switch 风格容器。
-///
-/// 容器样式（tokens.sub 背景、8 圆角、无边框、固定宽度 [_kSettingControlWidth]）
-/// 与口语发音/单词分隔完全一致；加减按钮去掉边框，仅保留图标。
-///
-class _DailyGoalRow extends StatefulWidget {
-  ///
-  /// 接收全局设置 Store。
-  const _DailyGoalRow({required this.settings});
-
-  ///
-  /// 全局设置 Store，读取与修改每日复习目标。
-  final SettingsStore settings;
-
-  ///
-  /// 创建局部状态，避免连续点击造成多个 SharedPreferences 写入交错。
-  @override
-  State<_DailyGoalRow> createState() => _DailyGoalRowState();
-}
-
-///
-/// 管理每日目标步进按钮的异步保存状态。
-///
-class _DailyGoalRowState extends State<_DailyGoalRow> {
-  ///
-  /// true 表示正在等待 Android 确认磁盘写入。
-  bool _isSaving = false;
-
-  ///
-  /// 把目标增加或减少一个步长，并统一处理保存失败。
-  Future<void> _changeGoal(int delta) async {
-    // 保存期间忽略重复点击，避免较慢设备上发生写入顺序倒置。
-    if (_isSaving) return;
-    // 禁用两个按钮，直到本次写入结束。
-    setState(() => _isSaving = true);
-    try {
-      // 基于当前已确认的目标计算新值；Store 会把负数钳制为 0。
-      await widget.settings.setDailyGoal(widget.settings.dailyGoal + delta);
-    } catch (error) {
-      // 写入失败时 Store 不改变内存值，并向用户说明原因。
-      if (mounted) Toast.show(context, '每日目标保存失败：$error');
-    } finally {
-      // 抽屉仍在组件树中时恢复按钮。
-      if (mounted) setState(() => _isSaving = false);
-    }
-  }
-
-  ///
-  /// 输出 52 高的步进器行。
-  @override
-  Widget build(BuildContext context) {
-    // 读取当前明暗对应的设计令牌。
-    final tokens = AppTokens.of(context);
-    final textTheme = Theme.of(context).textTheme;
-    // ListenableBuilder 让目标值变化后只刷新本行。
-    return ListenableBuilder(
-      // 监听同一个全局 SettingsStore。
-      listenable: widget.settings,
-      // 根据最新目标值重新构建。
-      builder: (context, child) {
-        return _SettingRow(
-          label: '每日复习',
-          // 下方还有“词义连连”行，这里画分隔线把两行隔开。
-          showDivider: true,
-          // 卡片内横向内边距与口语发音 / 单词分隔两行取同一档（`p2`），
-          // 三行右侧控件的左右边缘才会对齐成一条线（早先这里误传过另一档，本行整体偏左两像素）。
-          horizontalPadding: AppSpace.p2,
-          // 右侧容器：与口语发音/单词分隔同样的 switch 风格轨道。
-          control: Container(
-            // 与口语发音/单词分隔等宽。
-            width: _kSettingControlWidth,
-            // 高度取分段轨道那一档（`controlTrackHeight`），与口语发音 / 单词分隔统一，避免占满整行。
-            height: HomeDrawerLayout.controlTrackHeight,
-            // 四周内边距与其他两个控件取同一档（`p2`）。
-            padding: const EdgeInsets.all(AppSpace.p2),
-            decoration: BoxDecoration(
-              // 同样的背景色。
-              color: tokens.sub,
-              // 同样的圆角。
-              borderRadius: BorderRadius.circular(AppRadius.roundedLg),
-            ),
-            child: Row(
-              children: [
-                // 减 5：去掉边框，仅图标。
-                Expanded(
-                  child: InkWell(
-                    key: const Key('goal-minus'),
-                    onTap: _isSaving ? null : () => unawaited(_changeGoal(-5)),
-                    borderRadius: BorderRadius.circular(AppRadius.rounded),
-                    child: Container(
-                      height: HomeDrawerLayout.controlSegmentHeight,
-                      alignment: Alignment.center,
-                      child: Icon(AppGlyph.stepDown, color: tokens.textMedium),
-                    ),
-                  ),
-                ),
-                // 当前目标值。
-                Container(
-                  constraints: const BoxConstraints(
-                    minWidth: HomeDrawerLayout.stepperValueMinWidth,
-                  ),
-                  height: HomeDrawerLayout.controlSegmentHeight,
-                  alignment: Alignment.center,
-                  child: Text(
-                    widget.settings.dailyGoal.toString(),
-                    style: textTheme.fs5Semibold.copyWith(
-                      // 等宽数字避免加减时宽度跳动。
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ),
-                // 加 5：去掉边框，仅图标。
-                Expanded(
-                  child: InkWell(
-                    key: const Key('goal-plus'),
-                    onTap: _isSaving ? null : () => unawaited(_changeGoal(5)),
-                    borderRadius: BorderRadius.circular(AppRadius.rounded),
-                    child: Container(
-                      height: HomeDrawerLayout.controlSegmentHeight,
-                      alignment: Alignment.center,
-                      child: Icon(AppGlyph.stepUp, color: tokens.textMedium),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
     );
   }
 }
@@ -1217,7 +1080,7 @@ class _DrawerFooter extends StatelessWidget {
   final VoidCallback onCopyEmail;
 
   ///
-  /// 点击日志图标项后由首页弹系统保存框导出单日运行日志。
+  /// 点击日志图标项后由练习页弹系统保存框导出单日运行日志。
   final VoidCallback onExportLog;
 
   ///
@@ -1260,7 +1123,7 @@ class _DrawerFooter extends StatelessWidget {
           ),
           // 邮箱与日志图标之间 16 像素间隔。
           const SizedBox(width: AppSpace.p3),
-          // 日志导出图标项：点击后由首页直接弹系统保存框，导出单日运行日志。
+          // 日志导出图标项：点击后由练习页直接弹系统保存框，导出单日运行日志。
           InkWell(
             // key 供测试点击触发日志导出。
             key: const Key('drawer-export-log'),

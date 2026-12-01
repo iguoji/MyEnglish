@@ -9,7 +9,7 @@ import 'package:my_english/models/word.dart';
 import 'package:my_english/store/word.dart';
 
 ///
-/// 注册原生通道桩，验证纯 SQLite Store 的路由与导入解析（v2.0 结构）。
+/// 注册原生通道桩，验证纯 SQLite Store 的路由与导入解析。
 void main() {
   // MethodChannel 测试需要先初始化 Flutter binding。
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -44,7 +44,6 @@ void main() {
           // 查询返回普通 Map 数组。
           case 'getAllWords':
           case 'getWordsByIds':
-          case 'getWordsByMeaningIds':
             return <Object?>[
               <Object?, Object?>{
                 'id': 7,
@@ -60,9 +59,6 @@ void main() {
                 'created_at': DateTime(2026, 7, 26).millisecondsSinceEpoch,
               },
             ];
-          // 按条件选词返回主键数组。
-          case 'pickWords':
-            return <int>[7];
           case 'exportData':
             return <String, Object?>{
               'words': <Object?>[
@@ -71,14 +67,14 @@ void main() {
             };
           // 更新、删除、导入和清空均返回 Future<void>，对应 null。
           case 'updateWord':
+          case 'updateWordProgress':
           case 'deleteWord':
           case 'importData':
           case 'clearAll':
-          case 'saveWordSyllables':
             return null;
         }
         // 未登记方法说明测试或接口出现错误。
-        throw StateError('unexpected method: ${call.method}');
+        throw StateError('unexpected method: ' + call.method);
       });
 
       // 创建只使用原生通道的 Store。
@@ -96,18 +92,16 @@ void main() {
       final words = await store.getAll();
       expect(words.single.spelling, 'persisted');
       expect(words.single.allMeanings.single.definition, '持久化的');
-      // 按主键与含义主键查询同样路由到对应方法。
+      // 按主键查询同样路由到对应方法。
       expect((await store.getByIds(<int>[7])).single.spelling, 'persisted');
-      expect(
-        (await store.getByMeaningIds(<int>[10])).single.spelling,
-        'persisted',
-      );
-      // 按条件选词返回主键数组。
-      expect(await store.pickWords(limit: 1, exclude: const <int>[]), <int>[7]);
       // 更新用一次调用整体替换主体与释义。
       await store.update(Word(id: 7, spelling: 'persisted'));
-      // 保存音节路由到自己的通道方法。
-      await store.saveWordSyllables(7, const <String>['per', 'sist']);
+      // 结算走窄通道：只带难度与复习时间，不带释义。
+      await store.updateProgress(
+        7,
+        difficulty: 2,
+        reviewedAt: DateTime(2026, 12, 1),
+      );
       // 删除进入原生软删除。
       await store.delete(7);
       // 导入批量写入（整库替换）。
@@ -126,21 +120,28 @@ void main() {
         'createWord',
         'getAllWords',
         'getWordsByIds',
-        'getWordsByMeaningIds',
-        'pickWords',
         'updateWord',
-        'saveWordSyllables',
+        'updateWordProgress',
         'deleteWord',
         'importData',
         'exportData',
         'clearAll',
       ]);
+      // 结算通道只传三个字段，释义完全没有进通道。
+      final progressArgs =
+          nativeCalls[4].arguments as Map<Object?, Object?>;
+      expect(progressArgs.keys.toSet(), <String>{
+        'id',
+        'difficulty',
+        'reviewed_at',
+      });
+      expect(progressArgs['difficulty'], 2);
       // 删除参数携带主键。
-      expect((nativeCalls[7].arguments as Map<Object?, Object?>)['id'], 7);
+      expect((nativeCalls[5].arguments as Map<Object?, Object?>)['id'], 7);
     },
   );
 
-  // 验证导入解析：只认「顶层对象 + words 数组」的 2.0 备份结构。
+  // 验证导入解析：只认「顶层对象 + words 数组」的结构。
   test('parseBackupJson accepts object shape with words array', () {
     final backup = parseBackupJson('''
       {
@@ -161,7 +162,7 @@ void main() {
 
   // 顶层是数组或缺少 words 数组时，必须给出明确的中文错误提示。
   test('parseBackupJson rejects unsupported top-level shapes', () {
-    // 顶层数组属于 1.x 旧结构，应被拒绝并提示走迁移脚本。
+    // 顶层数组属于旧结构，应被拒绝并提示走转换脚本。
     expect(
       () => parseBackupJson('[{"spelling": "able"}]'),
       throwsA(isA<FormatException>()),

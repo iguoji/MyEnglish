@@ -20,6 +20,37 @@ import '../../listening/widgets/listening_answer_content.dart';
 import 'card_history_strip.dart';
 
 ///
+/// 朗读卡自己的尺寸表。
+///
+/// 和默写卡共用同一套牌堆与白卡，所以「卡片里面怎么排」的数值必须单独成表：
+/// 两张卡切换时，正文的起始位置、眼睛按钮的位置都不能跳。
+///
+abstract final class ReadingLayout {
+  ///
+  /// 正文起始高度：让开左上角的历史条与右上角的眼睛按钮。
+  ///
+  /// 由历史条自身的内缩加上一档大留白得出，改一处两张卡一起动。
+  static const double contentTopInset =
+      CardHistoryStrip.inset + AppSpace.p5 + AppSpace.p2;
+
+  ///
+  /// 眼睛按钮距离卡片上边和右边的留白。
+  static const double actionInset = AppSpace.p2;
+
+  ///
+  /// 中间那颗圆形播放键的直径。
+  ///
+  /// 比按钮点击下限（44）再大一圈：它是这一屏唯一的主动作，做得比旁边
+  /// 两个「上一个 / 下一个」更显眼。
+  static const double playButtonSize = AppSize.touchTarget + AppSpace.p2;
+
+  ///
+  /// 历史条右侧要让开眼睛按钮的点击画布，避免文字钻进按钮里。
+  static const double historyRightInset =
+      actionInset + ModuleScaffoldLayout.headerButtonSize + AppSpace.p1;
+}
+
+///
 /// 朗读模式：按列表顺序循环朗读，每个词读 3 遍、间隔 2 秒，
 /// 再用本地 TTS 随机读 3 个中文含义（设备不支持就跳过）。
 ///
@@ -44,7 +75,6 @@ class ReadingView extends StatefulWidget {
     required this.definitionSeparator,
     required this.audioPlayer,
     required this.onIndexChanged,
-    required this.onPlayingChanged,
     this.recentResults = const <bool>[],
     this.lastReviewedAt,
     super.key,
@@ -73,9 +103,6 @@ class ReadingView extends StatefulWidget {
 
   /// 换词时回调，交给外层持久化下标。
   final ValueChanged<int> onIndexChanged;
-
-  /// 播放/停止状态变化回调，供顶栏或测试观察。
-  final ValueChanged<bool> onPlayingChanged;
 
   /// 当前词最近 5 次默写结果，从旧到新；卡片左上角圆点用。
   final List<bool> recentResults;
@@ -125,17 +152,16 @@ class _ReadingViewState extends State<ReadingView> {
   int _generation = 0;
 
   /// 正文起始高度：让开左上角历史条和右上角眼睛按钮。
-  static const double _contentTopInset = 44;
+  static const double _contentTopInset = ReadingLayout.contentTopInset;
 
-  /// 眼睛按钮距离卡片上边和右边的留白，与随身听答案卡同一档。
-  static const double _actionInset = AppSpace.p2;
+  /// 眼睛按钮距离卡片上边和右边的留白。
+  static const double _actionInset = ReadingLayout.actionInset;
 
   /// 中间那颗圆形播放键的直径。
-  static const double _playButtonSize = 56;
+  static const double _playButtonSize = ReadingLayout.playButtonSize;
 
   /// 历史条右侧要让开眼睛按钮的点击画布，避免文字钻进按钮里。
-  static const double _historyRightInset =
-      _actionInset + ModuleScaffoldLayout.headerButtonSize + AppSpace.p1;
+  static const double _historyRightInset = ReadingLayout.historyRightInset;
 
   /// 当前词，越界时兜底为 null（空列表由外层拦住，这里只是保险）。
   Word? get _current => widget.index >= 0 && widget.index < widget.words.length
@@ -151,7 +177,6 @@ class _ReadingViewState extends State<ReadingView> {
     // 直接在 initState 里回调会让父级在自己 build 期间 setState，抛异常。
     scheduleMicrotask(() {
       if (!mounted) return;
-      widget.onPlayingChanged(true);
       _playCurrentWord();
     });
   }
@@ -299,8 +324,6 @@ class _ReadingViewState extends State<ReadingView> {
       _playing = true;
       scheduleMicrotask(_playCurrentWord);
     }
-    // 先通知外层，再刷新自身；两者分开，避免在 setState 里触发父级重建。
-    widget.onPlayingChanged(_playing);
     setState(() {});
   }
 

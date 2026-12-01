@@ -1,8 +1,63 @@
 // material.dart 提供容器、手势、动画与文字等基础绘制能力。
 import 'package:flutter/material.dart';
 
-// 引入全局设计令牌：颜色、间距、圆角、字号都从总表取值。
+// 引入全局设计令牌：颜色、间距、圆角、字号、字重、行距、时长都从总表取值。
 import '../../../common/theme.dart';
+
+///
+/// 难度分布条自己的尺寸表。
+///
+/// 这张表只管「这一条彩色带」的方寸：轨道多高、每段至少多宽、里面两行字多大。
+/// 数值凡是总表有台阶的一律引用台阶，相当于页面专属 CSS 继承基础 CSS。
+///
+/// 为什么收成一张表而不是散在 build 里：同一条轨道有「只显示数量」和
+/// 「数量 + 难度名」两种高度，两个高度必须按同一套内边距算出来，否则点一下
+/// 整条会跳一下。
+///
+abstract final class DifficultyBarLayout {
+  ///
+  /// 收起难度名时的轨道高度。
+  static const double collapsedHeight = 18;
+
+  ///
+  /// 展开难度名时的轨道高度：多留一行小字的位置。
+  static const double expandedHeight = 28;
+
+  ///
+  /// 词库为空时那条灰色空槽的高度。
+  ///
+  /// 比收起态再矮一档：它不是内容，只是「这里有一条带子」的占位，
+  /// 太厚会显得空词库也很满。
+  static const double emptyHeight = 12;
+
+  ///
+  /// 每一段至少保留的宽度：再窄数字就看不清了。
+  static const double minSegmentWidth = 30;
+
+  ///
+  /// 段内文字与左右边缘之间的最小留白。
+  ///
+  /// 用最小档：数字靠 FittedBox 缩放来适配，留白只负责不让字贴边。
+  static const double segmentInset = AppSpace.p1;
+
+  ///
+  /// 难度名的字号：比最小档再小一档。
+  ///
+  /// 它是段内的第二行辅助信息，只在用户主动点开时才出现，不该和数量抢眼。
+  /// 取最小字号的三分之二：12 × 2/3 = 8，和原来量出来的一致。
+  static const double nameFontSize = AppFont.fs6 * 2 / 3;
+
+  ///
+  /// 数量的字号：最小档再收一点。
+  static const double countFontSize = AppFont.fs6 * 5 / 6;
+
+  ///
+  /// 段内两行文字的行距：行盒正好等于字号，上下不留余量。
+  ///
+  /// 这两行是段内唯一的文字，上下空隙由轨道高度与 FittedBox 决定；
+  /// 再留行距会把两行顶出彩色底。
+  static const double lineHeight = AppLine.lh1;
+}
 
 ///
 /// 词库难度分布条：一条轨道按各难度的单词数量切成多段。
@@ -34,32 +89,18 @@ class _DifficultyBarState extends State<DifficultyBar> {
   bool _showName = false;
 
   ///
-  /// 六档预置颜色，取自 Tabler 色板，整体调淡一档、白字仍清晰。
-  ///
-  /// 难度 0（无难度）固定绿色；1 蓝、2 黄、3 橙、4 红、5 紫（含 5 以上）。
-  static const List<Color> _presetColors = <Color>[
-    Color(0xFF40C057),
-    Color(0xFF4C6EF5),
-    Color(0xFFFCC419),
-    Color(0xFFFD7E14),
-    Color(0xFFFA5252),
-    Color(0xFFBE4BDB),
-  ];
-
-  ///
   /// 按难度取颜色：这里只会收到 0~5，5 表示「难度5+」这一合并档。
+  ///
+  /// 六档色阶在 AppTokens.difficultyScale 里；越界时落到最后一档。
   Color _colorFor(int level) {
-    if (level >= 0 && level < _presetColors.length) {
-      return _presetColors[level];
-    }
-    return _presetColors.last;
+    final scale = AppTokens.difficultyScale;
+    if (level >= 0 && level < scale.length) return scale[level];
+    return scale.last;
   }
 
-  /// 每一段至少保留的宽度：再窄数字就看不清了。
-  static const double _minSegmentWidth = 30;
-
   ///
-  /// 按数量比例把轨道宽度分给各段，并保证每段不低于 [_minSegmentWidth]。
+  /// 按数量比例把轨道宽度分给各段，并保证每段不低于
+  /// [DifficultyBarLayout.minSegmentWidth]。
   ///
   /// 生活化理解：先按人头分蛋糕，谁那份太小就给他补到最低线，
   /// 补出去的蛋糕再从份量大的那几位手里按原比例匀回来。
@@ -80,19 +121,19 @@ class _DifficultyBarState extends State<DifficultyBar> {
     final widths = <double>[...ideal];
     var deficit = 0.0;
     for (var i = 0; i < widths.length; i += 1) {
-      if (widths[i] > 0 && widths[i] < _minSegmentWidth) {
-        deficit += _minSegmentWidth - widths[i];
-        widths[i] = _minSegmentWidth;
+      if (widths[i] > 0 && widths[i] < DifficultyBarLayout.minSegmentWidth) {
+        deficit += DifficultyBarLayout.minSegmentWidth - widths[i];
+        widths[i] = DifficultyBarLayout.minSegmentWidth;
       }
     }
     if (deficit > 0) {
       var donors = 0.0;
       for (var i = 0; i < ideal.length; i += 1) {
-        if (ideal[i] >= _minSegmentWidth) donors += ideal[i];
+        if (ideal[i] >= DifficultyBarLayout.minSegmentWidth) donors += ideal[i];
       }
       if (donors > 0) {
         for (var i = 0; i < widths.length; i += 1) {
-          if (ideal[i] >= _minSegmentWidth) {
+          if (ideal[i] >= DifficultyBarLayout.minSegmentWidth) {
             widths[i] -= deficit * ideal[i] / donors;
           }
         }
@@ -112,7 +153,7 @@ class _DifficultyBarState extends State<DifficultyBar> {
   String _labelFor(int level) {
     if (level <= 0) return '无难度';
     if (level >= 5) return '难度5+';
-    return '难度$level';
+    return '难度' + level.toString();
   }
 
   ///
@@ -149,7 +190,7 @@ class _DifficultyBarState extends State<DifficultyBar> {
           AppSpace.p0,
         ),
         child: Container(
-          height: 12,
+          height: DifficultyBarLayout.emptyHeight,
           decoration: BoxDecoration(
             color: tokens.sub,
             borderRadius: BorderRadius.circular(AppRadius.rounded),
@@ -159,7 +200,9 @@ class _DifficultyBarState extends State<DifficultyBar> {
     }
 
     // 显示难度名时整条加高，容纳「数量 + 难度名」两行。
-    final barHeight = _showName ? 28.0 : 18.0;
+    final barHeight = _showName
+        ? DifficultyBarLayout.expandedHeight
+        : DifficultyBarLayout.collapsedHeight;
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         AppSpace.pBase,
@@ -171,7 +214,7 @@ class _DifficultyBarState extends State<DifficultyBar> {
         // 点整条切换难度名的显示与隐藏。
         onTap: () => setState(() => _showName = !_showName),
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
+          duration: const Duration(milliseconds: AppDuration.ms160),
           height: barHeight,
           clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
@@ -192,7 +235,7 @@ class _DifficultyBarState extends State<DifficultyBar> {
                 children: [
                   for (var i = 0; i < entries.length; i += 1)
                     AnimatedContainer(
-                      duration: const Duration(milliseconds: 260),
+                      duration: const Duration(milliseconds: AppDuration.ms250),
                       curve: Curves.easeOutCubic,
                       width: widths[i],
                       child: _Segment(
@@ -234,12 +277,16 @@ class _Segment extends StatelessWidget {
       // 相邻段之间一道细白线，和 demo 一致；最后一段的线由外层裁掉。
       decoration: BoxDecoration(
         color: color,
-        border: const Border(right: BorderSide(color: Color(0x66FFFFFF))),
+        border: const Border(
+          right: BorderSide(color: AppTokens.difficultySegmentDivider),
+        ),
       ),
       child: FittedBox(
         fit: BoxFit.scaleDown,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 2),
+          padding: const EdgeInsets.symmetric(
+            horizontal: DifficultyBarLayout.segmentInset,
+          ),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             crossAxisAlignment: CrossAxisAlignment.center,
@@ -250,19 +297,19 @@ class _Segment extends StatelessWidget {
                   maxLines: 1,
                   style: const TextStyle(
                     color: Colors.white,
-                    fontSize: 8,
-                    fontWeight: FontWeight.w600,
-                    height: 1,
+                    fontSize: DifficultyBarLayout.nameFontSize,
+                    fontWeight: AppWeight.semibold,
+                    height: DifficultyBarLayout.lineHeight,
                   ),
                 ),
               Text(
-                '$count',
+                count.toString(),
                 maxLines: 1,
                 style: const TextStyle(
                   color: Colors.white,
-                  fontSize: 10,
-                  fontWeight: FontWeight.w700,
-                  height: 1,
+                  fontSize: DifficultyBarLayout.countFontSize,
+                  fontWeight: AppWeight.bold,
+                  height: DifficultyBarLayout.lineHeight,
                 ),
               ),
             ],

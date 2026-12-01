@@ -28,6 +28,84 @@ import '../../../models/meaning.dart';
 import 'card_history_strip.dart';
 
 ///
+/// 默写题卡自己的尺寸与节奏表。
+///
+/// 这张表只管「这一张牌」：卡片入场 / 轻抬 / 飞出三段动画的时长与位移、
+/// 牌堆错开的角度、正文给左上角历史条让出的高度。
+///
+/// 动画参数为什么单独成表而不是塞进 AppDuration：总表管的是「全站通用的
+/// 过渡节奏」，而这三段是**这一张牌**的造型动作（往哪飞、转几度、抬多高），
+/// 换到别的页面没有意义。时长仍然引用总表的台阶，不另写数字。
+///
+abstract final class DictationCardLayout {
+  ///
+  /// 顶牌入场动画时长：比一次普通过渡长一点，让「抽出一张牌」看得出过程。
+  static const int entranceDurationMs = AppDuration.ms350;
+
+  ///
+  /// 答完后轻轻抬起再落回的时长。
+  static const int doneDurationMs = AppDuration.ms250;
+
+  ///
+  /// 点「下一题」后把顶牌发出去的时长。
+  static const int dealDurationMs = AppDuration.ms250;
+
+  ///
+  /// 入场用的缓出曲线：起手快、收尾慢，落定感更强。
+  static const Cubic entranceCurve = Cubic(0.16, 1, 0.3, 1);
+
+  ///
+  /// 发牌用的缓入缓出曲线，抄 demo 的 cubic-bezier(.2,.7,.3,1)。
+  static const Cubic dealCurve = Cubic(0.2, 0.7, 0.3, 1);
+
+  ///
+  /// 牌堆里底牌各自错开的角度（度）。四张底牌两两成对，形成轻微扇形。
+  static const List<double> stackAngles = <double>[0.9, -0.9, 0.55, -0.55];
+
+  ///
+  /// 发牌时往左上飞出的水平距离。
+  static const double dealOffsetX = AppSpace.p6 + AppSpace.p5 + AppSpace.p4;
+
+  ///
+  /// 发牌时往左上飞出的垂直距离。
+  static const double dealOffsetY = AppSpace.p5 - AppSpace.p1;
+
+  ///
+  /// 入场时从右下方落定的起始水平偏移。
+  static const double entranceOffsetX = AppSpace.p5 + AppSpace.p1;
+
+  ///
+  /// 入场时从右下方落定的起始垂直偏移。
+  static const double entranceOffsetY = AppSpace.p3;
+
+  ///
+  /// 发牌时顺时针转过的角度（度）。
+  static const double dealRotationDegrees = -3;
+
+  ///
+  /// 入场时逆时针转过的起始角度（度）。
+  static const double entranceRotationDegrees = 1.8;
+
+  ///
+  /// 答完后顶牌轻轻抬起的高度（先抬再落回，形成一次呼吸）。
+  static const double doneLiftHeight = AppSpace.p1;
+
+  ///
+  /// 正文顶部为左上角历史条让出的高度。
+  ///
+  /// 历史条本身贴着卡片上沿一档，再加上它自身的高度与一档缝，
+  /// 就是正文该从哪里开始。
+  static const double contentTopInset =
+      CardHistoryStrip.inset + AppSpace.p5 + AppSpace.p2;
+
+  ///
+  /// 卡片底部提示区的高度：上下各一档内边距 + 一枚小图标 + 一行缝。
+  ///
+  /// 这个值要从正文可用高度里预先扣掉，正文才能继续垂直居中。
+  static const double hintHeight = AppSpace.p3 * 2 + AppIcon.i16 + AppSpace.p1;
+}
+
+///
 /// 默写题的两个阶段，和听音辨义完全对应：先拼出单词，再逐条选释义。
 enum _DictationStage {
   /// 听发音拼单词。
@@ -97,7 +175,6 @@ class DictationView extends StatefulWidget {
   @override
   State<DictationView> createState() => _DictationViewState();
 }
-
 class _DictationViewState extends State<DictationView>
     with TickerProviderStateMixin {
   /// 当前阶段：先拼单词，再选释义。
@@ -142,8 +219,6 @@ class _DictationViewState extends State<DictationView>
   bool _answerLocked = false;
 
   /// 卡片三档动作：入场、答完轻抬、下一题发出去。
-  /// 时长与 outputs/听音辨义.html 对齐，但入场和发牌都加了轻微旋转与缩放，
-  /// 比 demo 的单段位移更跟手。
   late final AnimationController _cardInController;
   late final AnimationController _cardDoneController;
   late final AnimationController _cardDealController;
@@ -152,13 +227,6 @@ class _DictationViewState extends State<DictationView>
 
   /// 入场动画只安排一次；MediaQuery 要等组件挂载后才能读。
   bool _entranceHandled = false;
-
-  static const Duration _cardInDuration = Duration(milliseconds: 420);
-  static const Duration _cardDoneDuration = Duration(milliseconds: 260);
-  static const Duration _cardDealDuration = Duration(milliseconds: 300);
-  // demo 的 cubic-bezier(.2,.7,.3,1)；入场用更「收得住」的缓出曲线。
-  static const Cubic _cardDealCurve = Cubic(0.2, 0.7, 0.3, 1);
-  static const Cubic _cardInCurve = Cubic(0.16, 1, 0.3, 1);
 
   /// 目标拼写保留大小写和静态字符，和字母格逐格对应。
   String get _targetSpelling => widget.word.spelling;
@@ -193,7 +261,7 @@ class _DictationViewState extends State<DictationView>
       return (
         color: AppTokens.danger,
         icon: AppGlyph.warning,
-        text: '本题已答错 $_currentWrong 次',
+        text: '本题已答错 ' + _currentWrong.toString() + ' 次',
       );
     }
     if (_isCurrentWordComplete) {
@@ -217,15 +285,17 @@ class _DictationViewState extends State<DictationView>
     );
     _cardInController = AnimationController(
       vsync: this,
-      duration: _cardInDuration,
+      duration: const Duration(
+        milliseconds: DictationCardLayout.entranceDurationMs,
+      ),
     );
     _cardDoneController = AnimationController(
       vsync: this,
-      duration: _cardDoneDuration,
+      duration: const Duration(milliseconds: DictationCardLayout.doneDurationMs),
     );
     _cardDealController = AnimationController(
       vsync: this,
-      duration: _cardDealDuration,
+      duration: const Duration(milliseconds: DictationCardLayout.dealDurationMs),
     );
     _autoFillNonLetters();
   }
@@ -377,18 +447,21 @@ class _DictationViewState extends State<DictationView>
       },
     );
   }
-
   ///
   /// 给当前释义配四个候选：一条正确答案，加三条从词库其它词里挑的释义。
   /// 顺序每次洗牌，和听音辨义「四选一」的观感一致。
+  ///
+  /// 干扰项用集合去重、再一次性洗牌：原来每遇到一条候选都要在 List 上线性
+  /// 查一遍重，词库上千词、每题又有好几条释义时，点击后那一下会明显卡顿。
   List<String> _buildOptions() {
     final answer = _currentMeaning?.definition.trim() ?? '';
+    final seen = <String>{answer};
     final pool = <String>[];
     for (final word in widget.allWords) {
       if (word.id == widget.word.id) continue;
       for (final meaning in word.allMeanings) {
         final text = meaning.definition.trim();
-        if (text.isEmpty || text == answer || pool.contains(text)) continue;
+        if (text.isEmpty || !seen.add(text)) continue;
         pool.add(text);
       }
     }
@@ -398,7 +471,7 @@ class _DictationViewState extends State<DictationView>
     // 词库太小时兜底，保证 ChoiceOptionGrid 永远拿到四张卡。
     var fallback = 1;
     while (options.length < 4) {
-      options.add('其它含义 $fallback');
+      options.add('其它含义 ' + fallback.toString());
       fallback += 1;
     }
     options.shuffle(random);
@@ -509,10 +582,13 @@ class _DictationViewState extends State<DictationView>
     setState(() => _isDealing = true);
     _cardDealController.forward(from: 0);
     _cardDealTimer?.cancel();
-    _cardDealTimer = Timer(_cardDealDuration, () {
-      if (!mounted) return;
-      unawaited(widget.onNext());
-    });
+    _cardDealTimer = Timer(
+      const Duration(milliseconds: DictationCardLayout.dealDurationMs),
+      () {
+        if (!mounted) return;
+        unawaited(widget.onNext());
+      },
+    );
   }
 
   ///
@@ -554,11 +630,11 @@ class _DictationViewState extends State<DictationView>
             if (!_isLetter(_targetSpelling[i]))
               AnswerSlotCell.static(
                 _targetSpelling[i],
-                key: Key('dictation-slot-$i'),
+                key: Key('dictation-slot-' + i.toString()),
               )
             else
               AnswerSlotCell(
-                key: Key('dictation-slot-$i'),
+                key: Key('dictation-slot-' + i.toString()),
                 text: _targetSpelling[i],
                 shown: i < _typedLetters.length ? _typedLetters[i] : null,
                 filled: i < _typedLetters.length,
@@ -596,7 +672,6 @@ class _DictationViewState extends State<DictationView>
       tokens: tokens,
     );
   }
-
   /// 拼写阶段的正文：大圆扬声器 →「这个单词是？」→ 提示语 → 答案槽位。
   /// 答错后的错误次数统一放到白卡底部提示区显示。
   List<Widget> _buildWordStage(TextTheme textTheme) => [
@@ -671,7 +746,7 @@ class _DictationViewState extends State<DictationView>
 
   /// 完成态底部按钮：左「再试一次」，右「下一题」，和听音辨义同一套布局。
   Widget _buildNextQuestionButton(TextTheme textTheme) {
-    // demo 的按钮容器是 160ms 上移淡入；这里照同一节奏，减轻完成态的突兀感。
+    // demo 的按钮容器是一档小动作上移淡入；这里照同一节奏，减轻完成态的突兀感。
     return TweenAnimationBuilder<double>(
       tween: Tween<double>(begin: 0, end: 1),
       duration: MediaQuery.disableAnimationsOf(context)
@@ -681,7 +756,7 @@ class _DictationViewState extends State<DictationView>
       builder: (context, value, child) => Opacity(
         opacity: value,
         child: Transform.translate(
-          offset: Offset(0, (1 - value) * 4),
+          offset: Offset(0, (1 - value) * AppSpace.p1),
           child: child,
         ),
       ),
@@ -739,7 +814,7 @@ class _DictationViewState extends State<DictationView>
 
   ///
   /// 顶层卡片的三段动作合成一层：
-  /// 入场时从右下轻轻落定；答完轻抬 5px；下一题向左上飞出并淡出。
+  /// 入场时从右下轻轻落定；答完轻抬一下；下一题向左上飞出并淡出。
   /// 底牌保持静止，只有顶牌动画，和 demo 的牌堆逻辑一致。
   Widget _buildAnimatedCard(Widget card) {
     return AnimatedBuilder(
@@ -749,13 +824,28 @@ class _DictationViewState extends State<DictationView>
         _cardDealController,
       ]),
       builder: (context, child) {
-        final enter = _cardInCurve.transform(_cardInController.value);
-        final deal = _cardDealCurve.transform(_cardDealController.value);
-        // sin 半圈天然完成 0 → -5 → 0 的轻抬回落，不需要再写一段 TweenSequence。
-        final lift = -5 * math.sin(math.pi * _cardDoneController.value);
-        final dx = -84 * deal + 36 * (1 - enter);
-        final dy = -28 * deal + 16 * (1 - enter) + lift;
-        final angle = (-3 * deal + 1.8 * (1 - enter)) * math.pi / 180;
+        final enter = DictationCardLayout.entranceCurve.transform(
+          _cardInController.value,
+        );
+        final deal = DictationCardLayout.dealCurve.transform(
+          _cardDealController.value,
+        );
+        // sin 半圈天然完成 0 → 负高度 → 0 的轻抬回落，不必再写一段 TweenSequence。
+        final lift =
+            -DictationCardLayout.doneLiftHeight *
+            math.sin(math.pi * _cardDoneController.value);
+        final dx =
+            -DictationCardLayout.dealOffsetX * deal +
+            DictationCardLayout.entranceOffsetX * (1 - enter);
+        final dy =
+            -DictationCardLayout.dealOffsetY * deal +
+            DictationCardLayout.entranceOffsetY * (1 - enter) +
+            lift;
+        final angle =
+            (-DictationCardLayout.dealRotationDegrees * deal +
+                DictationCardLayout.entranceRotationDegrees * (1 - enter)) *
+            math.pi /
+            180;
         final opacity = ((1 - deal) * enter).clamp(0.0, 1.0).toDouble();
         return Transform.translate(
           offset: Offset(dx, dy),
@@ -781,8 +871,6 @@ class _DictationViewState extends State<DictationView>
     final keyboardPanelColor = QwertyKeyboard.panelColor(context);
     final isWordStage = _stage == _DictationStage.word;
     final hint = _cardHint;
-    // 卡内提示占据的高度要预先从正文可用高度里扣掉，正文才能继续垂直居中。
-    const hintHeight = AppSpace.p3 * 2 + AppIcon.i16 + AppSpace.p1;
     return Column(
       children: [
         // 中段：四层错落牌堆 + 顶层卡片。
@@ -796,7 +884,7 @@ class _DictationViewState extends State<DictationView>
             ),
             child: Stack(
               children: [
-                for (final degrees in <double>[0.9, -0.9, 0.55, -0.55])
+                for (final degrees in DictationCardLayout.stackAngles)
                   Positioned.fill(
                     child: Transform.rotate(
                       angle: degrees * math.pi / 180,
@@ -842,18 +930,20 @@ class _DictationViewState extends State<DictationView>
                                         builder: (context, constraints) {
                                           final reserved = hint.text == null
                                               ? 0.0
-                                              : hintHeight;
+                                              : DictationCardLayout.hintHeight;
                                           final minHeight = math.max(
                                             0.0,
                                             constraints.maxHeight -
-                                                36 -
+                                                DictationCardLayout
+                                                    .contentTopInset -
                                                 AppSpace.p3 -
                                                 reserved,
                                           );
                                           return SingleChildScrollView(
                                             padding: EdgeInsets.fromLTRB(
                                               AppSpace.p3,
-                                              36,
+                                              DictationCardLayout
+                                                  .contentTopInset,
                                               AppSpace.p3,
                                               hint.text == null
                                                   ? AppSpace.p3

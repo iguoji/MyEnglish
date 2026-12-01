@@ -37,8 +37,8 @@ from datetime import datetime
 from typing import Any
 
 # --------------------------------------------------------------------------
-# 新版十一张表，以及每张表允许出现的列
-# 与 StudySchema.kt 的 tables / 各表字段一一对应；多一个列都会被导入拒绝。
+# 当前三张业务表，以及每张表允许出现的列
+# 与 WordsDatabase.kt 的 tables / 各表字段一一对应；多一个列都会被导入拒绝。
 # --------------------------------------------------------------------------
 
 TABLE_COLUMNS: dict[str, list[str]] = {
@@ -47,45 +47,23 @@ TABLE_COLUMNS: dict[str, list[str]] = {
               "created_at", "updated_at", "deleted_at"],
     "word_meanings": ["id", "word_id", "pos", "sub_pos", "definition", "confusions", "sort",
                       "created_at", "updated_at", "deleted_at"],
-    "plans": ["id", "date", "created_at", "updated_at", "deleted_at"],
-    "plan_words": ["id", "plan_id", "word_id", "word_type", "created_at", "updated_at", "deleted_at"],
-    "sessions": ["id", "module", "date", "kind", "status", "requires_answer", "settlement_status",
-                 "plan_id", "current_main_question_id", "elapsed_seconds", "answer_seconds",
-                 "created_at", "updated_at", "deleted_at"],
-    "session_main_questions": ["id", "session_id", "question_no", "phase", "retry_count",
-                               "current_sub_question_id", "created_at", "updated_at", "deleted_at"],
-    "session_sub_questions": ["id", "main_question_id", "question_no", "question_type",
-                              "content_type", "answer_type", "used_seconds", "content", "answers",
-                              "distractors", "options", "created_at", "updated_at", "deleted_at"],
-    "session_question_details": ["id", "sub_question_id", "word_id", "meaning_id",
-                                 "created_at", "updated_at", "deleted_at"],
-    "session_question_answers": ["id", "sub_question_id", "attempt_no", "answer", "is_correct",
-                                 "created_at", "updated_at", "deleted_at"],
-    "session_word_settlements": ["id", "apply_status", "session_id", "word_id", "date", "is_correct",
-                                 "difficulty_before", "difficulty_after", "suggested_adjustment",
-                                 "adjustment", "operation", "created_at", "updated_at", "deleted_at"],
 }
 
 # 导入时会被还原成数组的列（其余一律是文本/数字）。
 ARRAY_COLUMNS: dict[str, set[str]] = {
     "words": {"confusions", "syllables"},
     "word_meanings": {"confusions"},
-    "session_sub_questions": {"content", "answers", "distractors", "options"},
-    "session_question_answers": {"answer"},
 }
 
 # 需要搬过来的偏好键。
-# 前八个是朗读与显示相关的老设置；streakToEasier 是这一版新增的「连对几次降难度」。
-# 以 session. 开头的快照/播放进度一律不搬：那些属于旧版的复习模块，新程序不读。
-SETTING_KEYS = [
-    "accent", "theme", "definitionSeparator", "dailyGoal",
-    "listeningRepeat", "listeningInterval", "listeningLoop", "listeningRevealAll",
-    "streakToEasier",
-]
+# 3.0 之后 App 只剩「口音 / 主题 / 连对变易」三项设置，
+# 其余旧键（每日目标、释义分隔符、字号、随身听参数）都已随界面一起下线，
+# 搬过去也不会被读取，所以不再保留。
+SETTING_KEYS = ["accent", "theme", "streakToEasier"]
 
 SETTING_TYPES = {"string", "int", "double", "bool", "json"}
 
-# 只保留词库的表，其余八张表输出空表。
+# 输出只包含这三张表；旧备份里的会话、计划、结算等表整块丢弃。
 KEPT_TABLES = {"settings", "words", "word_meanings"}
 
 

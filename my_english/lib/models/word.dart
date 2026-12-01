@@ -243,14 +243,6 @@ class Word {
   };
 
   ///
-  /// 返回替换了混淆单词的副本；模型不可变，改动一律通过复制表达。
-  Word withConfusions(List<String> next) => copyWith(confusions: next);
-
-  ///
-  /// 返回替换了音节拆分的副本。
-  Word withSyllables(List<String> next) => copyWith(syllables: next);
-
-  ///
   /// 返回按表单结果编辑后的副本，供「修改单词」提交时使用。
   Word edited({required String spelling, required List<Meaning> meanings}) =>
       copyWith(
@@ -258,31 +250,6 @@ class Word {
         meanings: meanings,
         updatedAt: DateTime.now(),
       );
-
-  ///
-  /// 转成纯数据结构（嵌套 Map / List），给导出和排查问题用。
-  ///
-  /// 与 [toMap] 的区别：这里保留**按词性分组**的样子，一眼能看清
-  /// 这个词有哪几种词性、每种下面有哪些含义；[toMap] 则是摊平的数据库形态。
-  Map<String, Object?> toArray() => <String, Object?>{
-    'id': id,
-    'spelling': spelling,
-    'difficulty': difficulty,
-    'confusions': List<String>.from(confusions),
-    'syllables': List<String>.from(syllables),
-    'reviewed_at': reviewedAt?.millisecondsSinceEpoch,
-    'meanings': <String, Object?>{
-      for (final entry in meanings.entries)
-        entry.key: <Map<String, Object?>>[
-          for (final meaning in entry.value)
-            <String, Object?>{
-              'id': meaning.id,
-              'mean': meaning.definition,
-              'confusions': List<String>.from(meaning.confusions),
-            },
-        ],
-    },
-  };
 
   ///
   /// 复制并替换部分字段；没传的字段保持原值。

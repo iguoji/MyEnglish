@@ -1,4 +1,4 @@
-// convert.dart 提供 jsonDecode/jsonEncode，用于解析导入文件与编码数据列表。
+// convert.dart 提供 jsonDecode/jsonEncode，用于解析导入文件。
 import 'dart:convert';
 
 // services.dart 提供 MethodChannel，让 Dart 调用 Android 原生 SQLite。
@@ -6,29 +6,6 @@ import 'package:flutter/services.dart';
 
 // Word 模型位于全局 models 目录，任何页面都能直接复用。
 import '../models/word.dart';
-
-///
-/// 选词层级：两层规则只有「难度」和「复习时间」谁排前面不同。
-///
-enum PickLayer {
-  ///
-  /// 第一层：难度降序打头，专挑最难的词。占每日目标的 40%。
-  hard(1),
-
-  ///
-  /// 第二层：复习时间升序打头，专挑最久没碰的词。占剩下的 60%。
-  ///
-  /// 补词、巩固局选明日词等不需要难度分流的场景也用这一层。
-  stale(2);
-
-  ///
-  /// 绑定原生约定的整数值。
-  const PickLayer(this.code);
-
-  ///
-  /// 传给原生的整数值。
-  final int code;
-}
 
 ///
 /// 单词 Store 接口：定义单词数据的读写契约，具体实现可以是本地或测试替身。
@@ -39,14 +16,8 @@ abstract interface class WordStore {
   Future<List<Word>> getAll();
 
   ///
-  /// 按 id 读取指定单词，用于复习后只回刷相关单词。
+  /// 按 id 读取指定单词。
   Future<List<Word>> getByIds(List<int> ids);
-
-  ///
-  /// 按含义主键反查它们所属的单词。
-  ///
-  /// 看义选词的数据列表存的是含义主键，恢复会话时靠它把候选单词捞回来。
-  Future<List<Word>> getByMeaningIds(List<int> meaningIds);
 
   ///
   /// 创建一个单词，并返回主键。
@@ -57,22 +28,19 @@ abstract interface class WordStore {
   Future<void> update(Word word);
 
   ///
+  /// 只更新一个单词的难度与最近复习时间，不碰释义。
+  ///
+  /// 练习页每次结算只需要动这两个字段。走整词更新会把该词的释义全部软删除
+  /// 再重新插入一遍——既慢，又会让含义主键全部变号。
+  Future<void> updateProgress(
+    int wordId, {
+    required int difficulty,
+    required DateTime reviewedAt,
+  });
+
+  ///
   /// 软删除指定单词。
   Future<void> delete(int id);
-
-  ///
-  /// 回写一个单词的音节拆分。
-  Future<void> saveWordSyllables(int wordId, List<String> syllables);
-
-  ///
-  /// 按复习规则挑单词，返回主键列表。
-  ///
-  /// [limit] 是要挑几个；[exclude] 是本轮已经选过、不能再选的主键。
-  Future<List<int>> pickWords({
-    required int limit,
-    List<int> exclude,
-    PickLayer layer,
-  });
 
   ///
   /// 导入完整备份：先清空，再整库替换。
@@ -130,17 +98,6 @@ class LocalWordStore implements WordStore {
   }
 
   @override
-  Future<List<Word>> getByMeaningIds(List<int> meaningIds) async {
-    if (meaningIds.isEmpty) return const <Word>[];
-    final rows = await _channel.invokeListMethod<Object?>(
-      'getWordsByMeaningIds',
-      meaningIds,
-    );
-    if (rows == null) return const <Word>[];
-    return parseWordMaps(rows, sourceLabel: 'SQLite');
-  }
-
-  @override
   Future<int> create(Word word) async {
     final id = await _channel.invokeMethod<int>('createWord', word.toMap());
     // 原生必须返回自增主键，null 代表接口约定被破坏。
@@ -159,33 +116,21 @@ class LocalWordStore implements WordStore {
   }
 
   @override
+  Future<void> updateProgress(
+    int wordId, {
+    required int difficulty,
+    required DateTime reviewedAt,
+  }) => _channel.invokeMethod<void>('updateWordProgress', <String, Object?>{
+    'id': wordId,
+    'difficulty': difficulty < 0 ? 0 : difficulty,
+    'reviewed_at': reviewedAt.millisecondsSinceEpoch,
+  });
+
+  @override
   Future<void> delete(int id) => _channel.invokeMethod<void>(
     'deleteWord',
     <String, Object?>{'id': id},
   );
-
-  @override
-  Future<void> saveWordSyllables(int wordId, List<String> syllables) =>
-      _channel.invokeMethod<void>('saveWordSyllables', <String, Object?>{
-        'wordId': wordId,
-        'syllables': syllables,
-      });
-
-  @override
-  Future<List<int>> pickWords({
-    required int limit,
-    List<int> exclude = const <int>[],
-    PickLayer layer = PickLayer.stale,
-  }) async {
-    // 目标非正数时没有可选单词，不必打扰原生。
-    if (limit <= 0) return const <int>[];
-    final ids = await _channel.invokeListMethod<int>('pickWords', <String, Object?>{
-      'limit': limit,
-      'exclude': exclude,
-      'layer': layer.code,
-    });
-    return ids == null ? const <int>[] : List<int>.unmodifiable(ids);
-  }
 
   @override
   Future<void> importData(Map<String, Object?> data) =>
@@ -208,19 +153,18 @@ class LocalWordStore implements WordStore {
 ///
 /// 解析导入用的 JSON 文本，返回可直接交给原生的备份对象。
 ///
-/// 只认 2.0 结构：顶层必须是对象且带 `words` 数组。旧版备份请先用
-/// `tools/migrate_v2.py` 转换成新格式——旧结构里的分组、音标、词形
-/// 在新库里已经没有位置，硬塞只会得到一份半对半错的数据。
+/// 只认 3.0 结构：顶层必须是对象且带 words 数组。
+///
 Map<String, Object?> parseBackupJson(String jsonText) {
-  // jsonDecode 遇到语法错误时会抛 FormatException，首页会显示其位置。
+  // jsonDecode 遇到语法错误时会抛 FormatException，页面会显示其位置。
   final decoded = jsonDecode(jsonText);
   if (decoded is! Map) {
     throw const FormatException('导入文件顶层必须是对象');
   }
   if (decoded['words'] is! List) {
     throw const FormatException(
-      '导入文件缺少 words 数组。若这是 1.x 的旧备份，'
-      '请先用 tools/migrate_v2.py 转换成新格式。',
+      '导入文件缺少 words 数组。若这是旧版本的备份，'
+      '请先用 tools/convert_backup_to_v3.py 转换成新格式。',
     );
   }
   return <String, Object?>{
@@ -241,13 +185,15 @@ List<Word> parseWordMaps(
     final rawWord = rawWords[index];
     // 每个元素必须是 JSON object 或 MethodChannel Map。
     if (rawWord is! Map) {
-      throw FormatException('$sourceLabel 第 ${index + 1} 个单词必须是对象');
+      throw FormatException(sourceLabel + ' 第 ' + (index + 1).toString() + ' 个单词必须是对象');
     }
     try {
       parsed.add(Word.fromMap(Map<Object?, Object?>.from(rawWord)));
     } on FormatException catch (error) {
       // 将内部字段错误包装上文件位置。
-      throw FormatException('$sourceLabel 第 ${index + 1} 个单词格式错误：${error.message}');
+      throw FormatException(
+        sourceLabel + ' 第 ' + (index + 1).toString() + ' 个单词格式错误：' + error.message,
+      );
     }
   }
   // 冻结列表，防止页面直接改变 Store 内部顺序或数量。

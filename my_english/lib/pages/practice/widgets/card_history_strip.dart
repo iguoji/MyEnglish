@@ -5,6 +5,36 @@ import 'package:flutter/material.dart';
 import '../../../common/theme.dart';
 
 ///
+/// 历史条自己的尺寸表。
+///
+/// 这张表被三处共用：默写卡、朗读卡，以及它们各自的「正文起始高度」算式
+/// （见 DictationCardLayout / ReadingLayout）。所以圆点多大、离边多远必须
+/// 只有一个来源，否则两张卡的正文会一高一低。
+///
+abstract final class CardHistoryStripLayout {
+  ///
+  /// 圆点直径。
+  ///
+  /// 比最小间距（8）再小一圈：它是「一颗状态点」，不是图标，五颗连排时
+  /// 也不该抢走拼写文字的注意力。
+  static const double dotSize = AppSpace.p2 - AppStroke.thin * 2;
+
+  ///
+  /// 两颗圆点之间的缝。
+  ///
+  /// 比最小间距再收一点，五颗点才挤得进卡角那一小块地方。
+  static const double dotGap = AppSpace.p1 - AppStroke.thin;
+
+  ///
+  /// 历史条距离卡片左上角的留白，两种玩法的卡片都读这一档。
+  static const double inset = AppSpace.p3 - AppSpace.p1;
+
+  ///
+  /// 圆点最多显示几颗；多出来的只保留最近的。
+  static const int dotCount = 5;
+}
+
+///
 /// 白卡左上角的历史条：最近 5 次默写对错圆点 + 上次默写时间。
 ///
 /// 默写和朗读两种玩法共用同一个组件，卡片左上角才会长得一模一样：
@@ -38,19 +68,19 @@ class CardHistoryStrip extends StatelessWidget {
 
   ///
   /// 圆点直径。
-  static const double _dotSize = 6;
+  static const double _dotSize = CardHistoryStripLayout.dotSize;
 
   ///
   /// 两颗圆点之间的缝。
-  static const double _dotGap = 3;
+  static const double _dotGap = CardHistoryStripLayout.dotGap;
 
   ///
   /// 历史条距离卡片左上角的留白，两种玩法的卡片都读这一档。
-  static const double inset = 12;
+  static const double inset = CardHistoryStripLayout.inset;
 
   ///
   /// 圆点最多显示几颗；多出来的只保留最近的。
-  static const int _dotCount = 5;
+  static const int _dotCount = CardHistoryStripLayout.dotCount;
 
   ///
   /// 把毫秒时间戳说成聊天软件那种相对时间，扫一眼就知道隔了多久。

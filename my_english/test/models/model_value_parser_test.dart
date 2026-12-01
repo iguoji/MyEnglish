@@ -14,16 +14,6 @@ void main() {
     );
   });
 
-  test('integer list validates its container and every item', () {
-    expect(readIntList(null, 'ids'), isEmpty);
-    expect(readIntList(<num>[1, 2.9], 'ids'), <int>[1, 2]);
-    expect(
-      () => readIntList(<Object?>[1, '2'], 'ids'),
-      throwsA(isA<FormatException>()),
-    );
-    expect(() => readIntList('1,2', 'ids'), throwsA(isA<FormatException>()));
-  });
-
   test('optional date accepts database and import formats', () {
     final timestamp = DateTime(2026, 7, 31).millisecondsSinceEpoch;
     final secondsTimestamp = timestamp ~/ 1000;
