@@ -926,6 +926,9 @@ class _DictationViewState extends State<DictationView>
                 top: false,
                 left: false,
                 right: false,
+                // 真机手势导航可能上报 0 的安全区高度，保底留一段距离，
+                // 免得键盘最后一排紧贴屏幕底边；模拟器已有的安全区不受影响。
+                minimum: const EdgeInsets.only(bottom: AppSpace.p3),
                 child: QwertyKeyboard(
                   edgeToEdge: true,
                   enabled: !_inputLocked,
@@ -941,6 +944,8 @@ class _DictationViewState extends State<DictationView>
             top: false,
             left: false,
             right: false,
+            // 同键盘段：保底底部留白，候选区不会贴死屏幕底边。
+            minimum: const EdgeInsets.only(bottom: AppSpace.p3),
             child: _isCurrentWordComplete
                 ? _buildNextQuestionButton(textTheme)
                 : ChoiceOptionGrid(

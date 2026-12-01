@@ -130,20 +130,6 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
     return entries;
   }
 
-  ///
-  /// 把分组头和单词行摊平成一份列表数据，交给 ListView.builder 一次渲染。
-  List<_LibraryRow> get _rows {
-    final rows = <_LibraryRow>[];
-    for (final entry in _groups) {
-      rows.add(_LibraryRow.section(entry.key, entry.value.length));
-      if (_collapsed.contains(entry.key)) continue;
-      for (final word in entry.value) {
-        rows.add(_LibraryRow.word(word));
-      }
-    }
-    return rows;
-  }
-
   /// 安排首次定位；列表还没布局时下一帧会再试，直到成功为止。
   void _scheduleInitialJump() {
     if (_didInitialJump || _jumpScheduled || widget.currentWordId == null) {
@@ -166,20 +152,29 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
     if (!controller.hasClients) return;
     final currentId = widget.currentWordId;
     if (currentId == null) return;
-    final rows = _rows;
-    final targetIndex = rows.indexWhere((row) => row.word?.id == currentId);
-    // 当前词被搜索过滤掉或所在分组被折叠，列表里没有它，就不定位。
-    if (targetIndex < 0) return;
-
-    // 分组头 34 高、单词行 40 高，累加出目标行之前的总高度。
+    // 每个分组 = 一个 34 高的吸顶组头 + 若干 40 高的单词行。
+    // 高度固定，这里只做加法就能算出目标词中心，不必像普通列表那样
+    // 从头逐行测量（那正是打开抽屉卡 1-2 秒的原因）。
     var before = 0.0;
-    for (var i = 0; i < targetIndex; i++) {
-      before += rows[i].word == null ? _sectionHeight : _wordHeight;
+    double? targetCenter;
+    for (final entry in _groups) {
+      final collapsed = _collapsed.contains(entry.key);
+      if (!collapsed) {
+        final index = entry.value.indexWhere((word) => word.id == currentId);
+        if (index >= 0) {
+          targetCenter =
+              before + _sectionHeight + index * _wordHeight + _wordHeight / 2;
+          break;
+        }
+      }
+      before +=
+          _sectionHeight + (collapsed ? 0 : entry.value.length * _wordHeight);
     }
-    final rowHeight =
-        rows[targetIndex].word == null ? _sectionHeight : _wordHeight;
+    // 当前词被搜索过滤掉或所在分组被折叠，列表里没有它，就不定位。
+    if (targetCenter == null) return;
+
     final position = controller.position;
-    final raw = before + rowHeight / 2 - position.viewportDimension / 2;
+    final raw = targetCenter - position.viewportDimension / 2;
     // 开头和结尾附近的词滚不到正中，夹在范围内，免得 debug 下越界断言。
     final target = raw
         .clamp(position.minScrollExtent, position.maxScrollExtent)
@@ -212,7 +207,7 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
   Widget build(BuildContext context) {
     final tokens = AppTokens.of(context);
     final textTheme = Theme.of(context).textTheme;
-    final rows = _rows;
+    final groups = _groups;
 
     // 抽屉关闭时也可能先被构建，那时列表还没布局；每帧安排一次，
     // 直到列表真正布局好并完成首次定位，打开时当前词已在正中间。
@@ -266,38 +261,40 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
               ),
             ),
             const SizedBox(height: AppSpace.p2),
-            // 列表区：有结果就按分组摊平显示；没有结果给一行空状态。
+            // 列表区：按难度分组显示，组头钉在滚动区顶部；无结果显示空状态。
             Expanded(
-              child: rows.isEmpty
+              child: groups.isEmpty
                   ? Center(
                       child: Text(
                         '未找到相关单词',
                         style: textTheme.fs5.copyWith(color: tokens.muted),
                       ),
                     )
-                  : Scrollbar(
-                      // 和列表共用同一个专用控制器，别再去找系统的默认控制器。
-                      controller: _scrollController,
-                      // 词库往往上千词，常驻一条细滚动条，方便直接拖动定位。
-                      thumbVisibility: true,
-                      child: ListView.builder(
-                        key: const Key('practice-library-list'),
-                        controller: _scrollController,
-                        itemCount: rows.length,
-                        itemBuilder: (context, index) {
-                          final row = rows[index];
-                          final word = row.word;
-                          if (word == null) {
-                            return _buildSectionHeader(
-                              textTheme,
-                              tokens,
-                              row.level!,
-                              row.count,
-                            );
-                          }
-                          return _buildWordRow(textTheme, tokens, word);
-                        },
-                      ),
+                  : Stack(
+                      children: [
+                        CustomScrollView(
+                          key: const Key('practice-library-list'),
+                          controller: _scrollController,
+                          slivers: [
+                            for (final entry in groups)
+                              ..._buildGroupSlivers(
+                                entry.key,
+                                entry.value,
+                                textTheme,
+                                tokens,
+                              ),
+                          ],
+                        ),
+                        // 自绘滚动条：内置 Scrollbar 只认精确落在滑块上的手势，
+                        // 词库上千词时滑块很短，手指一按就落到列表上变成普通滚动。
+                        // 这里把整条右侧窄带都当命中区，按住即可跳转并拖动。
+                        Positioned(
+                          right: 0,
+                          top: 0,
+                          bottom: 0,
+                          child: _LibraryScrollThumb(controller: _scrollController),
+                        ),
+                      ],
                     ),
             ),
           ],
@@ -306,19 +303,61 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
     );
   }
 
+  ///
+  /// 一个难度分组 = 钉在顶部的组头 + 固定行高的单词列表。
+  /// 用固定行高是为了让控制器跳到任意位置都不必逐行测量，
+  /// 词库上千词时也不会在打开抽屉的瞬间卡住。
+  List<Widget> _buildGroupSlivers(
+    int level,
+    List<Word> words,
+    TextTheme textTheme,
+    AppTokens tokens,
+  ) {
+    final collapsed = _collapsed.contains(level);
+    return [
+      SliverPersistentHeader(
+        pinned: true,
+        delegate: _SectionHeaderDelegate(
+          extent: _sectionHeight,
+          // 折叠状态或词数变化时才重建组头内容。
+          rebuildTag: '$level-${words.length}-$collapsed',
+          child: _buildSectionHeader(
+            textTheme,
+            tokens,
+            level,
+            words.length,
+            collapsed: collapsed,
+            onTap: () => setState(
+              () => collapsed
+                  ? _collapsed.remove(level)
+                  : _collapsed.add(level),
+            ),
+          ),
+        ),
+      ),
+      if (!collapsed)
+        SliverFixedExtentList(
+          itemExtent: _wordHeight,
+          delegate: SliverChildBuilderDelegate(
+            (context, index) => _buildWordRow(textTheme, tokens, words[index]),
+            childCount: words.length,
+          ),
+        ),
+    ];
+  }
+
   /// 分组头：浅底、34 高、名称 + 数量 + 折叠箭头。
   Widget _buildSectionHeader(
     TextTheme textTheme,
     AppTokens tokens,
     int level,
-    int count,
-  ) {
-    final collapsed = _collapsed.contains(level);
+    int count, {
+    required bool collapsed,
+    required VoidCallback onTap,
+  }) {
     return InkWell(
       key: Key('practice-library-section-$level'),
-      onTap: () => setState(
-        () => collapsed ? _collapsed.remove(level) : _collapsed.add(level),
-      ),
+      onTap: onTap,
       child: Container(
         height: _sectionHeight,
         padding: const EdgeInsets.symmetric(horizontal: AppSpace.pBase),
@@ -519,12 +558,190 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
 }
 
 ///
-/// 摊平后的列表项：要么是一组的表头，要么是一个单词行。
-class _LibraryRow {
-  const _LibraryRow.section(this.level, this.count) : word = null;
-  const _LibraryRow.word(this.word) : level = null, count = 0;
+/// 分组头的吸顶代理：把已经构建好的组头按固定高度钉在滚动区顶部。
+/// 词库切成多个 sliver 后，普通列表的组头会跟着滚走；
+/// 用 pinned 的 SliverPersistentHeader 才能让当前分组始终可见。
+class _SectionHeaderDelegate extends SliverPersistentHeaderDelegate {
+  _SectionHeaderDelegate({
+    required this.child,
+    required this.rebuildTag,
+    required this.extent,
+  });
 
-  final int? level;
-  final int count;
-  final Word? word;
+  /// 已经构建好的组头内容。
+  final Widget child;
+
+  /// 折叠状态或词数变化时才重建，避免每帧重复构建。
+  final String rebuildTag;
+
+  /// 组头高度，和 _PracticeLibraryDrawerState._sectionHeight 保持一致。
+  final double extent;
+
+  @override
+  double get minExtent => extent;
+
+  @override
+  double get maxExtent => extent;
+
+  @override
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) => child;
+
+  @override
+  bool shouldRebuild(covariant _SectionHeaderDelegate oldDelegate) =>
+      rebuildTag != oldDelegate.rebuildTag;
+}
+
+///
+/// 词库列表专用自绘滚动条。
+///
+/// 为什么不用 Flutter 自带的 Scrollbar：它只在手指精确落在滑块矩形内
+/// 才接管拖动，词库上千词时滑块被压到几十像素，手指很容易落在列表上，
+/// 结果变成普通滚动而不是拖滚动条。这里改成整条右侧窄带都能按下，
+/// 按下位置直接换算成列表位置，拖动时持续跟随。
+class _LibraryScrollThumb extends StatefulWidget {
+  const _LibraryScrollThumb({required this.controller});
+
+  /// 和列表共用的滚动控制器。
+  final ScrollController controller;
+
+  @override
+  State<_LibraryScrollThumb> createState() => _LibraryScrollThumbState();
+}
+
+class _LibraryScrollThumbState extends State<_LibraryScrollThumb> {
+  /// 右侧命中带宽度：手指落在这一整条里都能按下。
+  static const double _hitWidth = 18;
+
+  /// 可视滑块宽度，比命中带窄，居中显示。
+  static const double _barWidth = 5;
+
+  /// 滑块最小高度：内容再多也保证有一截够粗、按得住。
+  static const double _minThumbHeight = 44;
+
+  /// 按下时滑块顶部相对列表位置的比例，拖动时用它算出目标滚动位置。
+  double _grabRatio = 0;
+
+  /// 按下点相对滑块顶部的偏移，避免拖动时滑块跳一下。
+  double _grabOffsetWithinThumb = 0;
+
+  /// 是否正在拖动；拖动时把滑块画粗一点作为反馈。
+  bool _dragging = false;
+
+  /// 滚动时刷新滑块位置。
+  void _onScroll() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onScroll);
+    // 抽屉刚创建时列表还没 attach，position 不存在；等这一帧布局完成，
+    // 滚动位置有了再重建一次，滑块才会画出来。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onScroll);
+    super.dispose();
+  }
+
+  ///
+  /// 把窄带内的纵坐标换算成列表滚动位置。
+  ///
+  /// 滑块能移动的行程 = 总高度 - 滑块高度；按下的位置扣掉「抓在滑块里的偏移」
+  /// 后除以行程得到比例，再乘可滚动的最大距离。
+  void _jumpFromLocalY(
+    double localY,
+    double trackHeight,
+    double thumbHeight,
+    double maxScroll,
+  ) {
+    final travel = trackHeight - thumbHeight;
+    if (travel <= 0) return;
+    final ratio = ((localY - _grabOffsetWithinThumb) / travel).clamp(0.0, 1.0);
+    widget.controller.jumpTo(ratio * maxScroll);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = AppTokens.of(context);
+    // 抽屉刚构建、列表还没挂上滚动位置时没有 position 可读，先让出空间，
+    // 等列表布局完成后 addListener 的回调会触发重建。
+    if (!widget.controller.hasClients) return const SizedBox(width: _hitWidth);
+    final position = widget.controller.position;
+    // 内容比一屏还短时没有可滚动距离，不画滑块。
+    final maxScroll = position.maxScrollExtent;
+    if (maxScroll <= 0) return const SizedBox(width: _hitWidth);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final trackHeight = constraints.maxHeight;
+        // 滑块高度按可视区占总内容的比例算，再保底 44。
+        final contentExtent = maxScroll + position.viewportDimension;
+        final thumbHeight = (position.viewportDimension / contentExtent * trackHeight)
+            .clamp(_minThumbHeight, trackHeight)
+            .toDouble();
+        final travel = trackHeight - thumbHeight;
+        // 当前滚动位置换算成滑块顶部在窄带里的纵坐标。
+        final thumbTop = travel <= 0
+            ? 0.0
+            : (widget.controller.offset / maxScroll * travel)
+                .clamp(0.0, travel)
+                .toDouble();
+
+        return SizedBox(
+          width: _hitWidth,
+          child: GestureDetector(
+            // opaque 让整条窄带都吃手势，不把事件漏给下面的列表。
+            behavior: HitTestBehavior.opaque,
+            onVerticalDragStart: (details) {
+              final localY = details.localPosition.dy;
+              // 若落在滑块上，保留抓取点相对滑块顶部的偏移；落在滑块外则从顶部抓。
+              _grabOffsetWithinThumb = localY >= thumbTop &&
+                      localY <= thumbTop + thumbHeight
+                  ? localY - thumbTop
+                  : thumbHeight / 2;
+              setState(() => _dragging = true);
+              _jumpFromLocalY(localY, trackHeight, thumbHeight, maxScroll);
+            },
+            onVerticalDragUpdate: (details) => _jumpFromLocalY(
+              details.localPosition.dy,
+              trackHeight,
+              thumbHeight,
+              maxScroll,
+            ),
+            onVerticalDragEnd: (_) => setState(() => _dragging = false),
+            onVerticalDragCancel: () => setState(() => _dragging = false),
+            child: Stack(
+              children: [
+                // 可视滑块：居中、圆角、半透明，拖动时加深加宽。
+                Positioned(
+                  left: (_hitWidth - (_dragging ? _barWidth + 2 : _barWidth)) / 2,
+                  top: thumbTop,
+                  width: _dragging ? _barWidth + 2 : _barWidth,
+                  height: thumbHeight,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: tokens.textMedium.withValues(
+                        alpha: _dragging ? 0.75 : 0.42,
+                      ),
+                      borderRadius: BorderRadius.circular(_barWidth),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
 }

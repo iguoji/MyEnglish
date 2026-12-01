@@ -48,8 +48,8 @@ abstract final class ListeningMeaningLayout {
   ///
   /// 早期单词占位卡里那个大号字母的字号。
   ///
-  /// **这一档已经没有界面在用**，只有 `listening_meaning_page_test.dart` 还量它。
-  /// 保留是为了不动测试；等那条断言一起清理时，本档也可以删掉。
+  /// **这一档已经没有界面在用**，原先只有对应的页面测试还量它；那条测试
+  /// 随旧界面一起清理后，本档只作为历史尺寸留档，不再有调用方。
   static const double wordLetterFontSize = AppFont.fs1;
 
   ///

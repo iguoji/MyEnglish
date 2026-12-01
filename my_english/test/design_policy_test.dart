@@ -287,11 +287,6 @@ const Map<String, Map<String, String>> _allowlist =
             '数值抄自原型 SVG 的 `M15 8a5 5 0 0 1 0 8`，改一个数弧线就走形。',
         'Radius.circular(9)': '同上，远处那道声波的圆弧半径，抄自 `M17.7 5a9 9 0 0 1 0 14`。',
       },
-      'lib/pages/home/home.dart': <String, String>{
-        'milliseconds: 120':
-            '搜索框防抖：决定「停手多久才去查数据库」，属于业务计时而非动画时长。'
-            '混进 AppDuration 的后果是哪天想让动画快一点，顺手把它也改了。',
-      },
     };
 
 ///
