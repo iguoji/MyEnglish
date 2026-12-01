@@ -24,12 +24,49 @@ abstract final class PracticeLibraryLayout {
   static const double searchFieldHeight = AppSize.headerRow + AppRadius.rounded;
 
   ///
+  /// 搜索框上方的留白。
+  ///
+  /// 取全局基准留白（18）：这一档要让「搜索框下边框」与设置抽屉里
+  /// 「logo 下面那条分割线」落在同一条水平线上。算式见
+  /// [searchBlockHeight]。
+  static const double searchFieldTopGap = AppSpace.pBase;
+
+  ///
+  /// 搜索框下方到滚动区上边框的留白。
+  ///
+  /// 与设置抽屉里「logo 底部到分割线」的距离同为一档（16），
+  /// 两个抽屉的分段节奏才对得上。
+  static const double searchFieldBottomGap = AppSpace.p3;
+
+  ///
+  /// 搜索图标左右两侧的留白，两侧必须完全相等。
+  ///
+  /// 这个值同时决定三件事：图标到左边框的距离、图标到光标的距离、
+  /// 以及光标之后文字与右边框之间的呼吸。原先用 TextField 自带的
+  /// prefixIcon，它默认把图标塞进一个 48 宽的盒子里居中，再叠加
+  /// contentPadding，结果左边 20、右边 30，看着就是「图标偏左」。
+  /// 现在改成显式的行布局，两侧留白由同一个常量给出，不会再错位。
+  static const double searchIconGap = AppSpace.p3;
+
+  ///
+  /// 搜索框这一整块的高度：上留白 + 输入框 + 下留白。
+  ///
+  /// 它就是滚动区上边框距离抽屉顶部的距离，也是「对齐设置抽屉分割线」
+  /// 这个要求的具体算式：18 + 40 + 16 = 74。
+  static const double searchBlockHeight =
+      searchFieldTopGap + searchFieldHeight + searchFieldBottomGap;
+
+  ///
   /// 难度分组头的高度。
   static const double sectionHeight = AppSize.headerRow;
 
   ///
   /// 单词行的高度。
-  static const double wordRowHeight = AppSize.headerRow + AppRadius.rounded;
+  ///
+  /// 比分组头高 2 像素：分组头是「一段的标签」，单词行是「一条内容」，
+  /// 内容行略微高一点更好点；但不能高太多——早先取 40 时，单词行明显
+  /// 比分组头厚一圈，看上去像两种不同规格的列表。
+  static const double wordRowHeight = 36;
 
   ///
   /// 左滑露出的操作区里，单块色块的宽度（「修改」「删除」各一块）。
@@ -226,7 +263,7 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
     if (!controller.hasClients) return;
     final currentId = widget.currentWordId;
     if (currentId == null) return;
-    // 每个分组 = 一个 34 高的吸顶组头 + 若干 40 高的单词行。
+    // 每个分组 = 一个 34 高的吸顶组头 + 若干 36 高的单词行。
     // 高度固定，这里只做加法就能算出目标词中心，不必像普通列表那样
     // 从头逐行测量（那正是打开抽屉卡 1-2 秒的原因）。
     var before = 0.0;
@@ -295,46 +332,63 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
         child: Column(
           children: [
             // 搜索框：白底、细边、40 高，左侧是 Tabler 放大镜。
+            //
+            // 上下留白按「对齐设置抽屉分割线」定：上方 18、下方 16，
+            // 加起来让滚动区的上边框正好落在设置抽屉那条分割线的高度上。
             Padding(
               padding: const EdgeInsets.fromLTRB(
                 AppSpace.pBase,
-                AppSpace.p2,
+                PracticeLibraryLayout.searchFieldTopGap,
                 AppSpace.pBase,
-                AppSpace.p0,
+                PracticeLibraryLayout.searchFieldBottomGap,
               ),
               child: SizedBox(
                 height: PracticeLibraryLayout.searchFieldHeight,
-                child: TextField(
-                  key: const Key('practice-library-search'),
-                  controller: _controller,
-                  onChanged: (value) =>
-                      setState(() => _query = value.trim().toLowerCase()),
-                  decoration: InputDecoration(
-                    hintText: '搜索单词',
-                    prefixIcon: const Icon(AppGlyph.search, size: AppIcon.i16),
-                    filled: true,
-                    fillColor: tokens.card,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: AppSpace.p2,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(AppRadius.roundedLg),
-                      borderSide: BorderSide(color: tokens.rowBorder),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(AppRadius.roundedLg),
-                      borderSide: BorderSide(color: tokens.rowBorder),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(AppRadius.roundedLg),
-                      borderSide: BorderSide(color: AppTokens.primary),
-                    ),
+                // 不用 TextField 的 prefixIcon：它把图标塞进固定宽度的盒子里
+                // 居中，再叠加 contentPadding，左右间距就对不上了。
+                // 这里改成「图标 + 输入框」并排，两侧留白由同一个常量给出。
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: tokens.card,
+                    borderRadius: BorderRadius.circular(AppRadius.roundedLg),
+                    border: Border.all(color: tokens.rowBorder),
                   ),
-                  style: textTheme.fs5,
+                  child: Row(
+                    children: [
+                      const SizedBox(
+                        width: PracticeLibraryLayout.searchIconGap,
+                      ),
+                      const Icon(AppGlyph.search, size: AppIcon.i16),
+                      const SizedBox(
+                        width: PracticeLibraryLayout.searchIconGap,
+                      ),
+                      Expanded(
+                        child: TextField(
+                          key: const Key('practice-library-search'),
+                          controller: _controller,
+                          onChanged: (value) => setState(
+                            () => _query = value.trim().toLowerCase(),
+                          ),
+                          // 边框由外层 DecoratedBox 负责，输入框自己不再画。
+                          decoration: const InputDecoration(
+                            hintText: '搜索单词',
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            isDense: true,
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                          style: textTheme.fs5,
+                        ),
+                      ),
+                      const SizedBox(
+                        width: PracticeLibraryLayout.searchIconGap,
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
-            const SizedBox(height: AppSpace.p2),
             // 列表区：按难度分组显示，组头钉在滚动区顶部；无结果显示空状态。
             Expanded(
               child: groups.isEmpty
@@ -467,7 +521,7 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
     );
   }
 
-  /// 单词行：40 高，拼写 + 难度徽章 + 复习日期。
+  /// 单词行：36 高，拼写 + 难度徽章 + 复习日期。
   ///
   /// 横向滑动会露出右侧的「修改 / 删除」操作区，逻辑和首页词库一致；
   /// 未滑开时点整行仍是设成临时单词并立刻换题。
@@ -587,7 +641,9 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
                           word.spelling,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: textTheme.fs4Semibold.copyWith(
+                          // 正文档（14）：比分组头的 12 大半档，主次仍然清楚；
+                          // 原来用 16 时，单词行比分组头厚一圈，看着是两套规格。
+                          style: textTheme.fs5Semibold.copyWith(
                             color: tokens.text,
                           ),
                         ),
