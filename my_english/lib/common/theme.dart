@@ -346,6 +346,26 @@ extension TablerTextTheme on TextTheme {
   TextStyle get fs1Bold => headlineLarge!;
 
   ///
+  /// 32 号加粗：题卡中央那个大单词。
+  ///
+  /// 为什么单独列一档而不复用 24 或 40：
+  ///
+  /// - 24 太小。默写卡里它要和下面的释义面板拉开距离，24 号撑不住那个位置；
+  /// - 40（display6）太大。40 是 14 号正文的 2.9 倍，一显出来周围一切都显得
+  ///   局促，而且 concentrate 这类长词在 40 号下会顶满整行甚至换行。
+  ///
+  /// 32 落在两者中间，配上加粗已经足够突出，长词也放得下。数值和
+  /// AppIcon.i32 相同，读代码时容易记。
+  ///
+  /// 用在：默写题卡的「含义阶段」大单词、朗读卡的大单词（两张卡必须同档，
+  /// 否则切模式时中间那叠牌会跳一下）。
+  TextStyle get heroWord => displayLarge!.copyWith(
+    fontSize: AppFont.hero,
+    fontWeight: AppWeight.bold,
+    height: AppLine.lhSm,
+  );
+
+  ///
   /// `.display-6`：40 号加粗，全站最大的一档，只给结算页的大数字。
   ///
   /// 不带字重后缀是照 Bootstrap 的规矩——`.display-*` 自带字重，

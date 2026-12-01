@@ -683,7 +683,10 @@ class _DictationViewState extends State<DictationView>
       iconSize: AppIcon.i32,
     ),
     const SizedBox(height: AppSpace.pBase),
-    Text('这个单词是？', style: textTheme.fs3Semibold),
+    // 阶段标题降到 16：原来 18 只比它下面那句 14 的提示语大 4 像素，
+    // 却又比大单词小太多，夹在中间既压不住也不协调。16 和顶栏应用名同档，
+    // 「页面级标题」这一层就统一了。
+    Text('这个单词是？', style: textTheme.fs4Semibold),
     const SizedBox(height: AppSpace.p2),
     Text(
       '仔细听发音，在下面键盘中输入正确的单词拼写',
@@ -699,7 +702,12 @@ class _DictationViewState extends State<DictationView>
     Text(
       widget.word.spelling,
       textAlign: TextAlign.center,
-      style: textTheme.display6.copyWith(
+      // 大单词从 40 降到 32。
+      //
+      // 40 是 14 号正文的 2.9 倍，跳得太大：单词一显出来，周围一切都
+      // 显得局促；而 concentrate 这种长词在 40 号下会顶满整行甚至换行。
+      // 32 仍是全站最大的一档，配上加粗已经足够突出，长词也放得下。
+      style: textTheme.heroWord.copyWith(
         height: ListeningMeaningLayout.wordLineHeight,
       ),
     ),

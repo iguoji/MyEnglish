@@ -84,11 +84,14 @@ void main() {
 
   group('搜索框与列表的间距', () {
     test('为对齐而多出的差值平均分到搜索框上下两侧', () {
-      // 设置抽屉顶部那块比 40 高的搜索框更高，两者相差 10 像素；
-      // 这 10 像素按上下各一半补进搜索框的外边距里。
-      expect(PracticeLibraryLayout.alignNudge * 2, 10);
-      expect(PracticeLibraryLayout.searchFieldTopGap, AppSpace.pBase + 5);
-      expect(PracticeLibraryLayout.searchFieldBottomGap, AppSpace.p3 + 5);
+      // 设置抽屉顶部那块比 40 高的搜索框更高，差值按上下各一半补进
+      // 搜索框的外边距里。这里不写死具体像素——差值会随字号体系调整而变，
+      // 真正要守住的是「两边补得一样多」，以及「两条线确实齐平」
+      // （由上一条用例实测坐标保证）。
+      expect(PracticeLibraryLayout.searchFieldTopGap,
+          AppSpace.pBase + PracticeLibraryLayout.alignNudge);
+      expect(PracticeLibraryLayout.searchFieldBottomGap,
+          AppSpace.p3 + PracticeLibraryLayout.alignNudge);
     });
 
     test('搜索图标左右留白是同一个常量', () {

@@ -46,8 +46,9 @@ class ListeningAnswerContent extends StatelessWidget {
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
     // 单词样式只定义一次，真实文字和隐藏态的高度测量都会使用它。
-    // 取 24 号半粗那一档：字号够大，但不像页面主标题那么重。
-    final spellingStyle = textTheme.fs1Semibold;
+    // 取 32 号加粗那一档：和默写题卡的大单词同档——两张卡共用同一叠牌，
+    // 切模式时中间那个单词不能突然变大或变小。
+    final spellingStyle = textTheme.heroWord;
     // 释义样式同样由真实内容和骨架占位共同使用，避免两套参数逐渐不一致。
     // 直接用正文那一档：字号、行距、颜色全从主题继承，这里没有要改的东西。
     final definitionStyle = textTheme.fs5;

@@ -27,10 +27,16 @@ abstract final class PracticeLibraryLayout {
   /// 为对齐设置抽屉而均摊到上下两侧的半格补偿。
   ///
   /// 设置抽屉顶部那一块（logo 与「应用名 + 版本号」两行并排）比一个 40 高的
-  /// 搜索框要高，所以它下面那条分割线比词库抽屉的滚动区上边框低了 10 像素。
+  /// 搜索框要高，所以它下面那条分割线比词库抽屉的滚动区上边框低了一截。
   /// 要让两条线齐平，就得把这段差值补回去；补在一侧会让搜索框明显偏下或
-  /// 偏上，所以按你说的，上下各分一半（5 像素）。
-  static const double alignNudge = 5;
+  /// 偏上，所以上下各分一半。
+  ///
+  /// 这个值不是拍脑袋定的：它等于「设置抽屉分割线位置」减「搜索框那一块的
+  /// 高度」再除以二。字号体系调整后应用名从 14 提到 16，设置抽屉那一块高了
+  /// 一行，差值从 10 变成 18，补偿也就从 5 变成 9。
+  /// library_drawer_layout_test.dart 会实测两者是否齐平，改动字号后跑一次
+  /// 就知道要不要跟着调。
+  static const double alignNudge = 9;
 
   ///
   /// 搜索框上方的留白。
@@ -790,10 +796,12 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
                           word.spelling,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          // 正文档（14）：比分组头的 12 大半档，主次仍然清楚；
-                          // 原来用 16 时，单词行比分组头厚一圈，看着是两套规格。
+                          // 拼写用 15：比正文（14）大半档，主次分得开；
+                          // 又不像 16 那样在 36 高的行里显得顶。
+                          // 日期已经降到 12，两者差 3 像素，层级仍然清楚。
                           style: textTheme.fs5Semibold.copyWith(
                             color: tokens.text,
+                            fontSize: AppFont.fs5 + 1,
                           ),
                         ),
                       ),
@@ -829,7 +837,9 @@ class _PracticeLibraryDrawerState extends State<PracticeLibraryDrawer> {
                         child: Text(
                           _dateOf(word),
                           textAlign: TextAlign.right,
-                          style: textTheme.fs5.copyWith(color: tokens.muted),
+                          // 日期降到 12：它是辅助信息，和拼写同档会让这一行
+                          // 失去主次；降到辅助层之后，视线先落在单词上。
+                          style: textTheme.fs6.copyWith(color: tokens.muted),
                         ),
                       ),
                     ],

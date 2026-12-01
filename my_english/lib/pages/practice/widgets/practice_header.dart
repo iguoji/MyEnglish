@@ -35,16 +35,18 @@ enum PracticeMode {
 ///
 abstract final class PracticeHeaderLayout {
   ///
-  /// 顶栏总高：在标准行高之上再放开一档，容纳上下两行文字。
-  static const double height = AppSize.headerRow + AppSpace.p1;
+  /// 顶栏总高：上行 20 + 缝隙 4 + 下行 16 = 40。
+  ///
+  /// 比标准行高（34）高出 6 像素。顶栏是门面，值得多占这一档；
+  /// 而它下面紧接着就是难度条，40 仍然不显臃肿。
+  static const double height = 40;
 
   ///
   /// 上行「应用名」那一行实际占掉的高度。
   ///
-  /// 字号 14 乘紧凑行距 1.25 得 17.5，而 Flutter 排版会把行盒向上取整到
-  /// 整逻辑像素，也就是 18。这里必须按**取整后**的值来算：按 17.5 算的话，
-  /// 下面那条减法会少留半像素，顶栏在真机上溢出 0.5 像素并冒出红色条纹。
-  static const double upperLineHeight = 18;
+  /// 字号 16 乘紧凑行距 1.25 得 20，正好是整数，不需要再向上取整。
+  /// 顶栏总高也跟着从 38 提到 40，两行文字与中间那档缝才放得下。
+  static const double upperLineHeight = 20;
 
   ///
   /// 下行（模式 · 时长 · 对错）那一行的高度。
@@ -246,7 +248,9 @@ class PracticeHeader extends StatelessWidget {
                         alignment: Alignment.center,
                         child: Text(
                           AppInfo.displayName,
-                          style: textTheme.fs5Bold.copyWith(
+                          // 应用名是这一屏的门面，提到 16：原来和菜单项一样是
+                          // 14，压不住下面那行 12 的小字，整条顶栏显得轻飘。
+                          style: textTheme.fs4Bold.copyWith(
                             height: PracticeHeaderLayout.lineHeight,
                           ),
                           maxLines: 1,

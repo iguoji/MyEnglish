@@ -315,8 +315,10 @@ class _DrawerHeaderState extends State<_DrawerHeader> {
                     // 应用名称（从 pubspec.yaml 同步，单一数据源）。
                     Text(
                       AppInfo.displayName,
-                      // 14 号粗那一档：和菜单项同字号，应用名靠字重抓眼。
-                      style: textTheme.fs5Bold,
+                      // 16 号粗那一档：与练习页顶栏的应用名同档。
+                      // 两处都是「这个 App 叫什么」，字号不一致会让人觉得
+                      // 抽屉和页面不是同一个东西。
+                      style: textTheme.fs4Bold,
                     ),
                     // 名称与版号间距。
                     const SizedBox(height: AppSpace.p1),
