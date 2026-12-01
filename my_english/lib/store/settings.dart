@@ -149,14 +149,14 @@ class SettingsStore extends ChangeNotifier {
       );
     } on MissingPluginException catch (error, stackTrace) {
       // Hot Restart 只更新 Dart；旧 APK 没有重新编译 Kotlin 时会暂时找不到新通道。
-      debugPrint('原生设置通道尚未注册，将临时使用内存默认值：\$error');
+      debugPrint('原生设置通道尚未注册，将临时使用内存默认值：$error');
       // 输出堆栈，便于确认是否需要停止 App 后完整重新构建。
       debugPrintStack(stackTrace: stackTrace);
       // channel=null 让本次旧原生壳中的后续修改只更新内存，不再重复抛异常。
       return SettingsStore._(null, const _Values());
     } on PlatformException catch (error, stackTrace) {
       // 设置读取失败不应让 App 白屏；控制台保留原因并使用明确默认值启动。
-      debugPrint('本地设置读取失败，将使用默认值：\$error');
+      debugPrint('本地设置读取失败，将使用默认值：$error');
       debugPrintStack(stackTrace: stackTrace);
       // 仍保留 channel，让用户后续修改设置时可以再次尝试持久化。
       return SettingsStore._(channel, const _Values());

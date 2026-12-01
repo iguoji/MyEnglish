@@ -261,7 +261,7 @@ class _DictationViewState extends State<DictationView>
       return (
         color: AppTokens.danger,
         icon: AppGlyph.warning,
-        text: '本题已答错 \$_currentWrong 次',
+        text: '本题已答错 $_currentWrong 次',
       );
     }
     if (_isCurrentWordComplete) {
@@ -630,11 +630,11 @@ class _DictationViewState extends State<DictationView>
             if (!_isLetter(_targetSpelling[i]))
               AnswerSlotCell.static(
                 _targetSpelling[i],
-                key: Key('dictation-slot-\$i'),
+                key: Key('dictation-slot-$i'),
               )
             else
               AnswerSlotCell(
-                key: Key('dictation-slot-\$i'),
+                key: Key('dictation-slot-$i'),
                 text: _targetSpelling[i],
                 shown: i < _typedLetters.length ? _typedLetters[i] : null,
                 filled: i < _typedLetters.length,

@@ -153,7 +153,7 @@ class _DifficultyBarState extends State<DifficultyBar> {
   String _labelFor(int level) {
     if (level <= 0) return '无难度';
     if (level >= 5) return '难度5+';
-    return '难度\$level';
+    return '难度$level';
   }
 
   ///
