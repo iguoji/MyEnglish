@@ -215,6 +215,17 @@ class MainActivity : FlutterActivity() {
                         wordsDatabase.getSettings()
                     }
 
+                    // 练习页的小份快照与结算共用同一数据库队列。
+                    "getPracticeSettings" -> runDatabaseCall(result) {
+                        wordsDatabase.getPracticeSettings()
+                    }
+
+                    // 一次事务提交进度和统计；attempt_id 防止重试重复记账。
+                    "settleDictation" -> runDatabaseCall(result) {
+                        val payload = call.arguments as? Map<*, *> ?: error("settleDictation 缺少参数")
+                        wordsDatabase.settleDictation(payload)
+                    }
+
                     // 写入一个设置项；有就改，没有就建。
                     "setSetting" -> runDatabaseCall(result) {
                         val payload = call.arguments as? Map<*, *> ?: error("setSetting 缺少参数")
@@ -320,6 +331,7 @@ class MainActivity : FlutterActivity() {
                     "precache" -> {
                         // 读取 Dart 传来的拼写字符串列表。
                         val payload = call.arguments as? Map<*, *>
+                        val clientGeneration = (payload?.get("generation") as? Number)?.toLong()
                         val spellings = (payload?.get("spellings") as? List<*>)
                             ?.mapNotNull { it as? String } ?: emptyList()
                         // 启动后台批量缓存；进度通过已注册的 EventSink 推回 Dart。
@@ -336,6 +348,7 @@ class MainActivity : FlutterActivity() {
                                             "cached" to cached,
                                             "total" to total,
                                             "done" to done,
+                                            "generation" to clientGeneration,
                                         ),
                                     )
                                 } catch (_: Throwable) {

@@ -89,7 +89,8 @@ class PracticePage extends StatefulWidget {
   State<PracticePage> createState() => _PracticePageState();
 }
 
-class _PracticePageState extends State<PracticePage> {
+class _PracticePageState extends State<PracticePage>
+    with WidgetsBindingObserver {
   /// 控制左右抽屉：左词库、右设置都直接从当前页面滑出。
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
@@ -133,7 +134,15 @@ class _PracticePageState extends State<PracticePage> {
   ///
   /// 这里不写统计、不改难度；只有点「下一题」才拿它真正结算。
   /// 点「再试一次」把它丢掉，库和圆点都保持原样。
-  ({int wordId, bool correct, int elapsedMs})? _pendingDictationResult;
+  ({int wordId, bool correct, int elapsedMs, String attemptId})?
+  _pendingDictationResult;
+
+  bool _settling = false;
+  bool _dataBusy = false;
+  int _loadGeneration = 0;
+  bool _foreground = true;
+  final Stopwatch _activeWatch = Stopwatch();
+  int _timeRemainderMs = 0;
 
   /// 今日默写表：当天已经默写过的词编号，下一个词要排除它们。
   Set<int> _todayDictated = <int>{};
@@ -196,7 +205,6 @@ class _PracticePageState extends State<PracticePage> {
   bool get _dictationOwnsBottom =>
       !_loading &&
       _loadError == null &&
-      _words.isNotEmpty &&
       _mode == PracticeMode.dictation &&
       _dictationWord != null;
 
@@ -262,33 +270,17 @@ class _PracticePageState extends State<PracticePage> {
     _stats = PracticeStats.fromJson(null);
     // 设置抽屉就在本页，口音等改动要立刻反映到顶栏与发音。
     _settings.addListener(_handleSettingsChanged);
-    // 每秒给当前模式累加停留时长；每 10 秒落一次盘，避免频繁写设置表。
-    //
-    // 这里刻意不调 setState：顶栏只显示一个 HH:MM:SS，每秒重建整页会让
-    // 难度条、题卡、词库抽屉全部跟着重算一遍。改成只刷新那一格数字。
+    WidgetsBinding.instance.addObserver(this);
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
     _timeDate = _todayKey();
     _timeTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted) return;
-      final today = _todayKey();
-      if (today != _timeDate) {
-        // 跨天了：今天的时长从零开始，昨天的数字不再留在顶栏。
-        _timeDate = today;
-        _moduleSeconds = <String, int>{'dictation': 0, 'reading': 0};
-        _todayDictated = <int>{};
-        _todayCorrect = 0;
-        _todayWrong = 0;
-        _elapsedSeconds.value = 0;
-        unawaited(_storage.saveModuleTime(_moduleSeconds));
-        unawaited(_storage.saveTodayDictated(_todayDictated));
-        unawaited(_storage.saveTodayOutcome(_todayCorrect, _todayWrong));
-      }
-      final next = (_moduleSeconds[_modeKey] ?? 0) + 1;
-      _moduleSeconds[_modeKey] = next;
-      _elapsedSeconds.value = next;
-      _timeSaveTick += 1;
-      if (_timeSaveTick >= 10) {
+      if (!mounted || _loading || _dataBusy || _loadError != null) return;
+      _updateDailyState();
+      _collectActiveTime();
+      if (++_timeSaveTick >= 10) {
         _timeSaveTick = 0;
-        unawaited(_storage.saveModuleTime(_moduleSeconds));
+        unawaited(_persistTime());
       }
     });
     unawaited(_load());
@@ -299,101 +291,209 @@ class _PracticePageState extends State<PracticePage> {
     if (mounted) setState(() {});
   }
 
-  ///
-  /// 一次性加载词库与练习数据。
-  ///
-  /// 只发两个请求：一个读词库，一个读 settings（练习数据全在那张表里，
-  /// 由 [PracticeStorage.readSnapshot] 一次取回）。原来的写法是六个方法
-  /// 各查一次 getSettings，启动时等于把同一张表读了六遍。
+  /// 启动或整库替换后读取完整快照，普通编辑只刷新词库。
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
     try {
       final results = await Future.wait<Object?>(<Future<Object?>>[
         _store.getAll(),
         _storage.readSnapshot(),
       ]);
-      final words = results[0] as List<Word>;
+      if (!mounted || generation != _loadGeneration) return;
+      _words = results[0] as List<Word>;
       final snapshot = results[1] as PracticeSnapshot;
-      if (!mounted) return;
-
-      // 统计表里可能还留着已经被删掉的单词，顺手清一遍再落盘，
-      // 免得那段 JSON 只增不减、越存越大。
-      final liveIds = <int>{
-        for (final word in words)
-          if (word.id != null) word.id!,
-      };
-      final stats = snapshot.stats;
-      if (stats.retainOnly(liveIds)) {
-        unawaited(_storage.saveStats(stats));
-      }
-
-      _words = words;
-      _stats = stats;
+      _stats = snapshot.stats;
       _todayDictated = snapshot.todayDictated;
-      _moduleSeconds = snapshot.moduleTime;
-      _elapsedSeconds.value = snapshot.moduleTime[_modeKey] ?? 0;
       _todayCorrect = snapshot.todayOutcome.correct;
       _todayWrong = snapshot.todayOutcome.wrong;
-      final readIndex = snapshot.readingIndex;
-      final tempWordId = snapshot.tempWordId;
-      _picker = WordPicker(allWords: words, stats: stats);
-      // 把当前词表交给离线语音缓存服务，否则抽屉里的「离线语音」
-      // 拿不到词表，点击后什么也不会发生。
-      unawaited(
-        WordAudioCache.instance.setWordList(
-          words.map((word) => word.spelling).toList(),
-        ),
+      _moduleSeconds = snapshot.moduleTime;
+      _timeDate = snapshot.date.isEmpty ? _todayKey() : snapshot.date;
+      _timeRemainderMs = 0;
+      _activeWatch.reset();
+      _picker = WordPicker(allWords: _words, stats: _stats);
+      final restoredIndex = _words.indexWhere(
+        (word) => word.id == snapshot.readingWordId,
       );
-      // 朗读下标钳制到词库范围内。
-      _readIndex = words.isEmpty
+      _readIndex = _words.isEmpty
           ? 0
-          : (readIndex < 0 ? 0 : readIndex % words.length);
-
-      // 默写首词：临时单词优先，否则按轮换规则取第一个。
-      //
-      // 这里有一处曾经出过问题的细节：临时单词（长按词库按钮或点词库行选中的
-      // 那个词）原本是「不受今日已默写表限制」的。结果是——练完 heart、
-      // 结算后 heart 进了今日表，但只要 _load() 再跑一次（改词、删词、导入
-      // 备份都会触发），它又会把 heart 当首词放回来，于是同一个词一天练两遍。
-      //
-      // 现在的规则是：**临时单词也要让位于今日已默写表**。用户明确指定的词
-      // 在当天练过之后就不再自动回到题卡上；真想再练，重新点一次即可
-      // （点选属于用户主动行为，那时会把它的统计和今日表一起重置）。
+          : restoredIndex >= 0
+          ? restoredIndex
+          : snapshot.readingIndex.clamp(0, _words.length - 1);
+      _dictationTurn = 0;
       Word? first;
-      if (tempWordId != null && !_todayDictated.contains(tempWordId)) {
-        for (final word in words) {
-          if (word.id == tempWordId) {
-            first = word;
-            break;
-          }
+      for (final word in _words) {
+        if (word.id == snapshot.tempWordId &&
+            !_todayDictated.contains(word.id)) {
+          first = word;
+          break;
         }
       }
-      // 兜底按轮换规则取第一个，同样排除今日已默写过的词。
-      //
-      // 这里把节拍一并归零：_load() 意味着词库或统计发生了变化（改词、
-      // 删词、导入备份），此时旧节拍已经对不上新的池子，继续沿用会让
-      // 接下来的几拍都落在不合适的类别上。
-      _dictationTurn = 0;
-      first ??= _picker?.pick(0, exclude: _todayDictated)?.word;
-      _dictationWord = first;
-      // 留一条选词痕迹：出问题时能直接从日志里看出「为什么挑到了它」，
-      // 不用再靠猜。只在加载（含改词、删词、导入后的重载）时写一次。
-      AppLog.i(
-        'practice',
-        '加载选词 首词=${first?.spelling ?? "无"} '
-            '临时词=${tempWordId ?? "无"} '
-            '今日已练=${_todayDictated.length} 词库=${words.length}',
-      );
-      // 数据被抽屉改动后重新加载，题卡必须整体重建，不能保留上一题的完成态。
+      _dictationWord = first ?? _picker?.pick(0, exclude: _todayDictated)?.word;
       _dictationSerial += 1;
       _pendingDictationResult = null;
-
-      setState(() => _loading = false);
+      _elapsedSeconds.value = _moduleSeconds[_modeKey] ?? 0;
+      setState(() {
+        _loading = false;
+        _loadError = null;
+      });
+      _restartClock();
+      _refreshAudioWords();
+      AppLog.i(
+        'practice',
+        '加载选词 首词=${_dictationWord?.spelling ?? "无"} '
+            '今日已练=${_todayDictated.length} 词库=${_words.length}',
+      );
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _loading = false;
         _loadError = '$error';
       });
+      _restartClock();
+    }
+  }
+
+  void _refreshAudioWords() {
+    unawaited(
+      WordAudioCache.instance
+          .setWordList(_words.map((word) => word.spelling).toList())
+          .catchError((Object error) {
+            AppLog.e('audio', '刷新离线词库失败：$error');
+          }),
+    );
+  }
+
+  /// 正在练的题保留自己的不可变副本，编辑和删除只改变后续题目。
+  Future<void> _refreshWords() async {
+    final words = await _store.getAll();
+    if (!mounted) return;
+    final readingId = _readIndex >= 0 && _readIndex < _words.length
+        ? _words[_readIndex].id
+        : null;
+    setState(() {
+      _words = words;
+      _picker = WordPicker(allWords: words, stats: _stats);
+      final index = words.indexWhere((word) => word.id == readingId);
+      _readIndex = words.isEmpty
+          ? 0
+          : index >= 0
+          ? index
+          : _readIndex.clamp(0, words.length - 1);
+      if (_dictationWord == null) {
+        _dictationWord = _picker
+            ?.pick(_dictationTurn, exclude: _todayDictated)
+            ?.word;
+        _dictationSerial += 1;
+      }
+    });
+    _refreshAudioWords();
+  }
+
+  void _restartClock() {
+    _activeWatch.stop();
+    _activeWatch.reset();
+    if (_foreground && !_loading && !_dataBusy && _loadError == null) {
+      _activeWatch.start();
+    }
+  }
+
+  void _collectActiveTime() {
+    _timeRemainderMs += _activeWatch.elapsedMilliseconds;
+    _activeWatch.reset();
+    final seconds = _timeRemainderMs ~/ 1000;
+    _timeRemainderMs %= 1000;
+    if (seconds > 0) {
+      _moduleSeconds[_modeKey] = (_moduleSeconds[_modeKey] ?? 0) + seconds;
+      _elapsedSeconds.value = _moduleSeconds[_modeKey] ?? 0;
+    }
+  }
+
+  void _updateDailyState() {
+    final today = _todayKey();
+    if (today == _timeDate) return;
+    _timeDate = today;
+    _timeRemainderMs = 0;
+    _activeWatch.reset();
+    setState(() {
+      _moduleSeconds = <String, int>{'dictation': 0, 'reading': 0};
+      _todayDictated = <int>{};
+      _todayCorrect = 0;
+      _todayWrong = 0;
+      if (_dictationWord == null) {
+        _dictationTurn = 0;
+        _dictationWord = _picker?.pick(0)?.word;
+        _dictationSerial += 1;
+      }
+    });
+    _elapsedSeconds.value = 0;
+  }
+
+  Future<void> _persistTime() async {
+    if (_loading || _loadError != null) return;
+    try {
+      await _storage.saveModuleTime(_moduleSeconds, date: _timeDate);
+    } catch (error) {
+      AppLog.e('practice', '保存练习时长失败：$error');
+    }
+  }
+
+  /// 整库替换成功后立即失效旧题，刷新失败也不能再给旧编号记成绩。
+  void _invalidateReplacedData() {
+    _loadGeneration += 1;
+    _activeWatch.reset();
+    setState(() {
+      _loading = true;
+      _loadError = null;
+      _words = const <Word>[];
+      _stats = PracticeStats.fromJson(null);
+      _picker = null;
+      _dictationWord = null;
+      _dictationSerial += 1;
+      _pendingDictationResult = null;
+      _todayDictated = <int>{};
+      _todayCorrect = 0;
+      _todayWrong = 0;
+      _moduleSeconds = <String, int>{'dictation': 0, 'reading': 0};
+      _timeRemainderMs = 0;
+      _isPlaying = false;
+    });
+    _elapsedSeconds.value = 0;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!mounted) return;
+    if (_loading || _dataBusy || _loadError != null) {
+      _foreground = state == AppLifecycleState.resumed;
+      _restartClock();
+      return;
+    }
+    _updateDailyState();
+    _collectActiveTime();
+    _foreground = state == AppLifecycleState.resumed;
+    _restartClock();
+    unawaited(_persistTime());
+  }
+
+  Future<void> _writeLibrary(Future<void> Function() action) async {
+    if (_settling || _dataBusy) throw StateError('数据正在保存，请稍候再试');
+    _collectActiveTime();
+    setState(() => _dataBusy = true);
+    _restartClock();
+    try {
+      await action();
+      try {
+        await _refreshWords();
+      } catch (error) {
+        // 写入已经成功，不能让表单把刷新失败当成保存失败而重复新增。
+        AppLog.e('practice', '单词已保存，刷新词库失败：$error');
+        _showDrawerToast('单词已保存，词库刷新失败，请重新打开应用');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _dataBusy = false);
+        _restartClock();
+      }
     }
   }
 
@@ -412,12 +512,14 @@ class _PracticePageState extends State<PracticePage> {
   ///
   /// 切换默写/朗读模式；切走时停掉正在播放的声音。
   void _onModeChanged(PracticeMode mode) {
-    if (mode == _mode) return;
+    if (mode == _mode || _settling || _dataBusy) return;
+    _updateDailyState();
+    _collectActiveTime();
     // 让正在进行的播放失效：切模式后它的收尾不能再改喇叭状态。
     _playGeneration += 1;
     unawaited(_audioPlayer.stop());
     // 切换前先把当前累计落盘，避免不足 10 秒的部分丢失。
-    unawaited(_storage.saveModuleTime(_moduleSeconds));
+    unawaited(_persistTime());
     setState(() {
       _mode = mode;
       _isPlaying = false;
@@ -464,6 +566,8 @@ class _PracticePageState extends State<PracticePage> {
       wordId: wordId,
       correct: correct,
       elapsedMs: elapsedMs < 0 ? 0 : elapsedMs,
+      attemptId:
+          '${wordId}_${DateTime.now().microsecondsSinceEpoch}_$_dictationSerial',
     );
   }
 
@@ -476,133 +580,88 @@ class _PracticePageState extends State<PracticePage> {
     _pendingDictationResult = null;
   }
 
-  ///
-  /// 点击「下一题」时真正结算当前词，再按轮换规则换词。
-  ///
-  /// 规则照 memory/开发者想法.md：答错难度 +1；答对时看最近 N 次是否全对，
-  /// 达到「连对变易」阈值且难度大于 0 才 -1。N 取设置里的阈值。
+  /// 结算以数据库最新值为准，提交后才更新界面和下一题。
   Future<void> _onDictationNext() async {
-    if (_mode != PracticeMode.dictation) return;
-    final settled = await _settlePendingDictation();
-    if (!mounted || _mode != PracticeMode.dictation) return;
-
-    final word = _dictationWord;
-    if (word == null) return;
-
-    // 结算结果先并回词库和选词引擎，下一题才会按新的难度/复习时间挑。
-    // _words 可能是 Store 返回的只读列表，不能直接改下标；
-    // 先复制一份可修改的列表，再整体替换，避免 UnsupportedError。
-    if (settled != null) {
-      final nextWords = List<Word>.of(_words);
-      final index = nextWords.indexWhere((item) => item.id == settled.id);
-      if (index >= 0) nextWords[index] = settled;
-      _words = nextWords;
-      _picker = WordPicker(allWords: _words, stats: _stats);
-    }
-
-    // 排除今日已默写过的词，再把当前词也并进去，避免立刻重复。
-    final exclude = <int>{..._todayDictated};
-    final currentId = settled?.id ?? word.id;
-    if (currentId != null) exclude.add(currentId);
-    final next = _picker?.pick(_dictationTurn + 1, exclude: exclude);
-
-    if (!mounted) return;
-    setState(() {
-      // 走了兜底就把节拍重置：下一次仍从久词开始（pick 的参数是 _dictationTurn + 1，
-      // 所以这里置 3 会让下一拍落在 4，4 % 4 == 0 即久词）。
-      _dictationTurn = next?.fallback == true ? 3 : _dictationTurn + 1;
-      _dictationWord = next?.word;
-      _dictationSerial += 1;
-    });
-    // 和听音辨义换题一样，新词自动发音一次。
-    unawaited(_playDictationAudio());
-  }
-
-  ///
-  /// 按开发者想法里的「单词结算」写一笔真实结果。
-  ///
-  /// 返回的单词已经按新难度和新复习时间复制好，调用方负责并回 [_words]。
-  Future<Word?> _settlePendingDictation() async {
+    if (_settling || _dataBusy) throw StateError('数据正在保存');
     final pending = _pendingDictationResult;
-    if (pending == null) return null;
-    _pendingDictationResult = null;
-
-    final current = _dictationWord;
-    if (current == null) {
-      // 结算前当前词被清空（词库被导入或清空），这一笔没有可写入的对象。
-      AppLog.i('practice', '默写结算跳过：当前词已不存在 wordId=${pending.wordId}');
-      return null;
+    if (_mode != PracticeMode.dictation || pending == null) {
+      throw StateError('当前题目没有可保存的成绩');
     }
-    // 可空判断要写完整，Dart 才会把 current 提升为非空 Word。
-    if (current.id != pending.wordId) {
-      // 结算 await 期间当前词被换掉（词库抽屉里改词或删词都会触发重载），
-      // 此时不能把结果记到另一个词头上，只能丢弃并留下痕迹。
-      AppLog.i(
-        'practice',
-        '默写结算跳过：当前词已换成 ${current.id}，待结算的是 ${pending.wordId}',
-      );
-      return null;
-    }
-    final Word word = current;
-
-    final now = DateTime.now();
-    final threshold = _settings.streakToEasier < 1
-        ? 1
-        : _settings.streakToEasier;
-    final history = _stats.of(pending.wordId).recent;
-    final withCurrent = <bool>[...history, pending.correct];
-    final tail = withCurrent.length > threshold
-        ? withCurrent.sublist(withCurrent.length - threshold)
-        : withCurrent;
-    final shouldEasier =
-        pending.correct &&
-        tail.length >= threshold &&
-        tail.every((ok) => ok) &&
-        word.difficulty > 0;
-    final difficulty = pending.correct
-        ? (shouldEasier ? word.difficulty - 1 : word.difficulty)
-        : word.difficulty + 1;
-    final settled = word.copyWith(difficulty: difficulty, reviewedAt: now);
-
+    final serial = _dictationSerial;
+    final transition = Future<void>.delayed(
+      Duration(
+        milliseconds: MediaQuery.disableAnimationsOf(context)
+            ? 0
+            : DictationCardLayout.dealDurationMs,
+      ),
+    );
+    setState(() => _settling = true);
     try {
-      // 只改难度与复习时间：释义不动，含义主键也不会跟着变号。
-      await _store.updateProgress(
-        pending.wordId,
-        difficulty: difficulty,
-        reviewedAt: now,
-      );
-      _stats.record(
-        pending.wordId,
-        correct: pending.correct,
-        now: now.millisecondsSinceEpoch,
-      );
-      await _storage.saveStats(_stats);
-      _todayDictated.add(pending.wordId);
-      unawaited(_storage.saveTodayDictated(_todayDictated));
-      // 顶栏统计只认今天：结算一次加一次，跟累计对错数分开存。
-      if (pending.correct) {
-        _todayCorrect += 1;
+      _updateDailyState();
+      final exists = _words.any((word) => word.id == pending.wordId);
+      if (exists) {
+        final result = await _storage.settleDictation(
+          wordId: pending.wordId,
+          correct: pending.correct,
+          threshold: _settings.streakToEasier,
+          now: DateTime.now(),
+          attemptId: pending.attemptId,
+        );
+        if (!mounted) return;
+        // 只接收已经提交的统计，时长仍由本页的前台时钟维护。
+        _stats = result.snapshot.stats;
+        _todayDictated = result.snapshot.todayDictated;
+        _todayCorrect = result.snapshot.todayOutcome.correct;
+        _todayWrong = result.snapshot.todayOutcome.wrong;
+        _words = <Word>[
+          for (final word in _words)
+            if (word.id == result.word.id) result.word else word,
+        ];
+        _picker = WordPicker(allWords: _words, stats: _stats);
+        AppLog.i(
+          'practice',
+          '默写结算 ${result.word.spelling} '
+              'correct=${pending.correct} difficulty=${result.word.difficulty} '
+              'attempt=${pending.attemptId} elapsedMs=${pending.elapsedMs}',
+        );
       } else {
-        _todayWrong += 1;
+        // 删除不打断当前题卡；完成后不再向已删除的词写成绩。
+        _showDrawerToast('这个单词已删除，本题不计入成绩');
       }
-      unawaited(_storage.saveTodayOutcome(_todayCorrect, _todayWrong));
-      AppLog.i(
-        'practice',
-        '默写结算 ${settled.spelling} correct=${pending.correct} '
-            'difficulty=${word.difficulty}->$difficulty',
-      );
-      return settled;
+      await transition;
+      if (!mounted || serial != _dictationSerial) return;
+      _updateDailyState();
+      final exclude = <int>{..._todayDictated, pending.wordId};
+      final next = _picker?.pick(_dictationTurn + 1, exclude: exclude);
+      setState(() {
+        _pendingDictationResult = null;
+        _dictationTurn = next?.fallback == true ? 3 : _dictationTurn + 1;
+        _dictationWord = next?.word;
+        _dictationSerial += 1;
+      });
+      unawaited(_playDictationAudio());
     } catch (error) {
-      AppLog.e('practice', '默写结算失败 ${settled.spelling}: $error');
-      return null;
+      // 保留同一个 attemptId：数据库已提交但回传失败时，重试也不会重复入账。
+      AppLog.e('practice', '默写结算失败 wordId=${pending.wordId}: $error');
+      rethrow;
+    } finally {
+      if (mounted) setState(() => _settling = false);
     }
   }
 
   ///
   /// 朗读：换词时把新下标写进设置，退出后能接着读。
   void _onReadIndexChanged(int index) {
+    if (_dataBusy || _settling) return;
+    if (index < 0 || index >= _words.length) return;
     setState(() => _readIndex = index);
-    unawaited(_storage.saveReadingIndex(index));
+    unawaited(
+      _storage.saveReadingPosition(index, _words[index].id).catchError((
+        Object error,
+      ) {
+        AppLog.e('practice', '保存朗读位置失败：$error');
+      }),
+    );
   }
 
   ///
@@ -629,30 +688,39 @@ class _PracticePageState extends State<PracticePage> {
   /// 左侧词库抽屉和长按词库按钮的搜索面板都走这一条路径，
   /// 保证「临时单词只有一个、选完马上练」的行为完全一致。
   Future<void> _setTempWord(Word chosen) async {
-    final chosenId = chosen.id;
-    await _storage.saveTempWord(chosenId);
-    if (!mounted) return;
-    // 用户主动点名要练某个词，就把它从今日已默写表里摘出来。
-    //
-    // 为什么要这一步：今日表的作用是「轮换时不要再挑到它」，而不是
-    // 「今天绝对不许再练」。用户明确点了这个词，说明他就是要现在练；
-    // 如果只把它设成临时单词却不摘表，下一次 _load() 就会因为它已在表里
-    // 而把它换掉，用户会觉得「我刚点的词怎么没了」。
-    //
-    // 反过来，摘表也保证了「练过 → 进表 → 不再自动出现」这条主线索完整：
-    // 只有用户主动点选才能让一个词重新回到题卡上。
-    final removed = chosenId != null && _todayDictated.remove(chosenId);
-    if (removed) {
-      unawaited(_storage.saveTodayDictated(_todayDictated));
+    if (_settling || _dataBusy) return;
+    _updateDailyState();
+    _collectActiveTime();
+    setState(() => _dataBusy = true);
+    _restartClock();
+    try {
+      final chosenId = chosen.id;
+      await _storage.saveTempWord(chosenId);
+      final today = <int>{..._todayDictated}..remove(chosenId);
+      await _storage.saveTodayDictated(today, date: _timeDate);
+      if (!mounted) return;
+      _playGeneration += 1;
+      await _audioPlayer.stop();
+      if (!mounted) return;
+      setState(() {
+        _todayDictated = today;
+        _mode = PracticeMode.dictation;
+        _dictationTurn = 0;
+        _dictationWord = chosen;
+        _dictationSerial += 1;
+        _pendingDictationResult = null;
+        _isPlaying = false;
+      });
+      _elapsedSeconds.value = _moduleSeconds[_modeKey] ?? 0;
+      unawaited(_playDictationAudio());
+    } catch (error) {
+      _showDrawerToast('选择单词失败：${_describeDrawerError(error)}');
+    } finally {
+      if (mounted) {
+        setState(() => _dataBusy = false);
+        _restartClock();
+      }
     }
-    setState(() {
-      _mode = PracticeMode.dictation;
-      _dictationTurn = 0;
-      _dictationWord = chosen;
-      _dictationSerial += 1;
-      _pendingDictationResult = null;
-    });
-    unawaited(_playDictationAudio());
   }
 
   ///
@@ -694,16 +762,11 @@ class _PracticePageState extends State<PracticePage> {
     if (!mounted) return;
     await showWordFormSheet(
       context,
-      onSubmit: (result) async {
-        try {
-          await _store.create(
-            Word(spelling: result.spelling, meanings: result.meanings),
-          );
-          if (mounted) unawaited(_load());
-        } catch (error) {
-          _showDrawerToast('保存单词失败：${_describeDrawerError(error)}');
-        }
-      },
+      onSubmit: (result) => _writeLibrary(() async {
+        await _store.create(
+          Word(spelling: result.spelling, meanings: result.meanings),
+        );
+      }),
     );
   }
 
@@ -714,16 +777,11 @@ class _PracticePageState extends State<PracticePage> {
     await showWordFormSheet(
       context,
       editing: word,
-      onSubmit: (result) async {
-        try {
-          await _store.update(
-            word.edited(spelling: result.spelling, meanings: result.meanings),
-          );
-          if (mounted) unawaited(_load());
-        } catch (error) {
-          _showDrawerToast('保存单词失败：${_describeDrawerError(error)}');
-        }
-      },
+      onSubmit: (result) => _writeLibrary(() async {
+        await _store.update(
+          word.edited(spelling: result.spelling, meanings: result.meanings),
+        );
+      }),
     );
   }
 
@@ -748,8 +806,7 @@ class _PracticePageState extends State<PracticePage> {
       return;
     }
     try {
-      await _store.delete(id);
-      if (mounted) unawaited(_load());
+      await _writeLibrary(() => _store.delete(id));
     } catch (error) {
       _showDrawerToast('删除失败：${_describeDrawerError(error)}');
     }
@@ -758,6 +815,7 @@ class _PracticePageState extends State<PracticePage> {
   ///
   /// 设置抽屉：导入 version=3 的完整备份。
   Future<void> _drawerImportData() async {
+    if (_settling || _dataBusy) return;
     // 关抽屉后再弹系统文件选择器，避免路由栈冲突。
     _scaffoldKey.currentState?.closeEndDrawer();
     if (!mounted) return;
@@ -774,38 +832,57 @@ class _PracticePageState extends State<PracticePage> {
         throw const FormatException('请选择 version=3 的完整备份，旧数据需先转换为新格式');
       }
       final payload = Map<String, Object?>.from(decoded);
+      if (!mounted || _settling || _dataBusy) return;
+      _collectActiveTime();
+      setState(() => _dataBusy = true);
+      _restartClock();
+      // 所有旧时长写完后再替换数据库，防止旧页面回写覆盖备份中的时长。
+      await _persistTime();
+      _playGeneration += 1;
+      await _audioPlayer.stop();
       await _store.importData(payload);
       imported = true;
+      if (!mounted) return;
+      _invalidateReplacedData();
       final importedCount = (payload['words'] as List)
           .where((row) => row is Map && row['deleted_at'] == null)
           .length;
       await _settings.reload();
       if (!mounted) return;
-      // 整库已被替换，练习页自己的今日记录也要清掉，否则还按旧的排除表选词。
-      setState(() {
-        _todayDictated = <int>{};
-        _todayCorrect = 0;
-        _todayWrong = 0;
-        _dictationTurn = 0;
-        _pendingDictationResult = null;
-      });
-      unawaited(_storage.saveTodayDictated(_todayDictated));
-      unawaited(_storage.saveTodayOutcome(_todayCorrect, _todayWrong));
+      // 同日的成绩与防重复名单由备份恢复，只有日期过期才由解析器归零。
       await _load();
+      if (_loadError != null) throw StateError(_loadError!);
       AppLog.i('data', '练习页导入完整备份 words=$importedCount');
       _showDrawerToast('已恢复 $importedCount 个单词及全部设置');
     } on FormatException catch (error) {
+      if (imported && mounted) {
+        setState(() {
+          _loading = false;
+          _loadError = '备份已导入，请重新打开应用完成刷新';
+        });
+      }
       _showDrawerToast(
         imported
             ? '备份已导入，但界面刷新失败，请重新打开应用：${error.message}'
             : '导入失败：${error.message}',
       );
     } catch (error) {
+      if (imported && mounted) {
+        setState(() {
+          _loading = false;
+          _loadError = '备份已导入，请重新打开应用完成刷新';
+        });
+      }
       _showDrawerToast(
         imported
             ? '备份已导入，但界面刷新失败，请重新打开应用：${_describeDrawerError(error)}'
             : '导入失败：${_describeDrawerError(error)}',
       );
+    } finally {
+      if (mounted) {
+        setState(() => _dataBusy = false);
+        _restartClock();
+      }
     }
   }
 
@@ -817,6 +894,9 @@ class _PracticePageState extends State<PracticePage> {
     await Future<void>.delayed(Duration.zero);
     if (!mounted) return;
     try {
+      _updateDailyState();
+      _collectActiveTime();
+      await _persistTime();
       final payload = await _store.exportData();
       final jsonText = const JsonEncoder.withIndent('  ').convert(payload);
       final date = DateTime.now().toIso8601String().substring(0, 10);
@@ -835,6 +915,7 @@ class _PracticePageState extends State<PracticePage> {
   ///
   /// 设置抽屉：清空所有本地数据，二次确认后执行。
   Future<void> _drawerClearData() async {
+    if (_settling || _dataBusy) return;
     // 用 Scaffold 自己的方法关抽屉，不走 Navigator.pop，避免动到路由栈。
     _scaffoldKey.currentState?.closeEndDrawer();
     // 抽屉退出动画期间弹窗容易和路由栈打架，等一帧再弹确认框。
@@ -855,28 +936,53 @@ class _PracticePageState extends State<PracticePage> {
       AppLog.i('data', '清空数据已取消');
       return;
     }
+    _collectActiveTime();
+    setState(() => _dataBusy = true);
+    _restartClock();
+    var cleared = false;
     try {
+      await _persistTime();
+      _playGeneration += 1;
+      await _audioPlayer.stop();
       await _store.clearAll();
-      await _settings.clearAll();
-      await WordAudioCache.instance.clearCacheFiles();
+      cleared = true;
+      // 数据库已清空就立即清掉旧题；音频清理失败也不能保留旧词和旧成绩。
       if (!mounted) return;
-      // settings 已被清空，练习页自己的今日记录与计时也要归零。
       setState(() {
+        _loading = false;
+        _loadError = null;
+        _words = const <Word>[];
+        _stats = PracticeStats.fromJson(null);
+        _picker = WordPicker(allWords: _words, stats: _stats);
+        _dictationWord = null;
+        _dictationSerial += 1;
+        _pendingDictationResult = null;
         _todayDictated = <int>{};
         _todayCorrect = 0;
         _todayWrong = 0;
-        _dictationTurn = 0;
-        _pendingDictationResult = null;
+        _readIndex = 0;
+        _isPlaying = false;
         _moduleSeconds = <String, int>{'dictation': 0, 'reading': 0};
+        _timeDate = _todayKey();
+        _timeRemainderMs = 0;
       });
-      unawaited(_storage.saveTodayDictated(_todayDictated));
-      unawaited(_storage.saveTodayOutcome(_todayCorrect, _todayWrong));
-      unawaited(_storage.saveModuleTime(_moduleSeconds));
-      unawaited(_load());
+      _elapsedSeconds.value = 0;
+      await _settings.reload();
+      await WordAudioCache.instance.clearCacheFiles();
       AppLog.i('data', '练习页清空全部本地数据');
       _showDrawerToast('已清空全部本地数据');
     } catch (error) {
-      _showDrawerToast('清空失败：${_describeDrawerError(error)}');
+      _showDrawerToast(
+        cleared
+            ? '词库和成绩已清空，离线语音或界面刷新失败：${_describeDrawerError(error)}'
+            : '清空失败：${_describeDrawerError(error)}',
+      );
+    } finally {
+      if (mounted) {
+        if (cleared) _refreshAudioWords();
+        setState(() => _dataBusy = false);
+        _restartClock();
+      }
     }
   }
 
@@ -937,59 +1043,65 @@ class _PracticePageState extends State<PracticePage> {
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: systemUiStyle,
-      child: Scaffold(
-        key: _scaffoldKey,
-        backgroundColor: tokens.page,
-        // 左侧是练习页专用的词库抽屉，右侧直接复用首页设置抽屉。
-        drawer: PracticeLibraryDrawer(
-          words: _words,
-          stats: _stats,
-          // 打开抽屉时定位到当前词，朗读自动换词时列表跟着可见滚动。
-          currentWordId: _currentLibraryWordId,
-          // 首帧偏移：当前词一确定就算好，抽屉打开时直接就位，
-          // 不必等它滑出来再跳一下。
-          initialScrollOffset: _libraryInitialOffset,
-          onPick: (word) => unawaited(_setTempWord(word)),
-          onEdit: _editWordFromDrawer,
-          onDelete: _deleteWordFromDrawer,
-        ),
-        endDrawer: HomeDrawer(
-          onAddWord: _drawerAddWord,
-          settings: _settings,
-          cache: WordAudioCache.instance,
-          onImport: _drawerImportData,
-          onExport: _drawerExportData,
-          onClearData: _drawerClearData,
-          onOpenGithub: _drawerOpenGithub,
-          onCopyEmail: _drawerCopyEmail,
-          onExportLog: _drawerExportLog,
-        ),
-        body: GestureDetector(
-          // 屏幕从左往右滑也能滑出左侧词库抽屉。
-          onHorizontalDragStart: (_) => _pageDragDistance = 0,
-          onHorizontalDragUpdate: (details) =>
-              _pageDragDistance += details.delta.dx,
-          onHorizontalDragEnd: _handlePageHorizontalDrag,
-          child: SafeArea(
-            // 默写题卡自己处理底部安全区，才能把键盘色铺到屏幕最底边。
-            bottom: !_dictationOwnsBottom,
-            child: Column(
-              children: [
-                PracticeHeader(
-                  mode: _mode,
-                  elapsedSeconds: _elapsedSeconds,
-                  todayCorrect: _todayCorrect,
-                  todayWrong: _todayWrong,
-                  onModeChanged: _onModeChanged,
-                  onLibraryTap: _openLibraryDrawer,
-                  onLibraryLongPress: _pickTempWord,
-                  onSettingsTap: _openSettingsDrawer,
+      child: PopScope(
+        canPop: !_settling && !_dataBusy,
+        child: AbsorbPointer(
+          absorbing: _settling || _dataBusy,
+          child: Scaffold(
+            key: _scaffoldKey,
+            backgroundColor: tokens.page,
+            // 左侧是练习页专用的词库抽屉，右侧直接复用首页设置抽屉。
+            drawer: PracticeLibraryDrawer(
+              words: _words,
+              stats: _stats,
+              // 打开抽屉时定位到当前词，朗读自动换词时列表跟着可见滚动。
+              currentWordId: _currentLibraryWordId,
+              // 首帧偏移：当前词一确定就算好，抽屉打开时直接就位，
+              // 不必等它滑出来再跳一下。
+              initialScrollOffset: _libraryInitialOffset,
+              onPick: (word) => unawaited(_setTempWord(word)),
+              onEdit: _editWordFromDrawer,
+              onDelete: _deleteWordFromDrawer,
+            ),
+            endDrawer: HomeDrawer(
+              onAddWord: _drawerAddWord,
+              settings: _settings,
+              cache: WordAudioCache.instance,
+              onImport: _drawerImportData,
+              onExport: _drawerExportData,
+              onClearData: _drawerClearData,
+              onOpenGithub: _drawerOpenGithub,
+              onCopyEmail: _drawerCopyEmail,
+              onExportLog: _drawerExportLog,
+            ),
+            body: GestureDetector(
+              // 屏幕从左往右滑也能滑出左侧词库抽屉。
+              onHorizontalDragStart: (_) => _pageDragDistance = 0,
+              onHorizontalDragUpdate: (details) =>
+                  _pageDragDistance += details.delta.dx,
+              onHorizontalDragEnd: _handlePageHorizontalDrag,
+              child: SafeArea(
+                // 默写题卡自己处理底部安全区，才能把键盘色铺到屏幕最底边。
+                bottom: !_dictationOwnsBottom,
+                child: Column(
+                  children: [
+                    PracticeHeader(
+                      mode: _mode,
+                      elapsedSeconds: _elapsedSeconds,
+                      todayCorrect: _todayCorrect,
+                      todayWrong: _todayWrong,
+                      onModeChanged: _onModeChanged,
+                      onLibraryTap: _openLibraryDrawer,
+                      onLibraryLongPress: _pickTempWord,
+                      onSettingsTap: _openSettingsDrawer,
+                    ),
+                    DifficultyBar(counts: _difficultyCounts),
+                    const SizedBox(height: AppSpace.p2),
+                    // 正文区：加载中 / 出错 / 两种玩法。
+                    Expanded(child: _buildBody(tokens)),
+                  ],
                 ),
-                DifficultyBar(counts: _difficultyCounts),
-                const SizedBox(height: AppSpace.p2),
-                // 正文区：加载中 / 出错 / 两种玩法。
-                Expanded(child: _buildBody(tokens)),
-              ],
+              ),
             ),
           ),
         ),
@@ -1017,7 +1129,8 @@ class _PracticePageState extends State<PracticePage> {
         ),
       );
     }
-    if (_words.isEmpty) {
+    if (_words.isEmpty &&
+        !(_mode == PracticeMode.dictation && _dictationWord != null)) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(AppSpace.p3),
@@ -1051,14 +1164,15 @@ class _PracticePageState extends State<PracticePage> {
         // 释义连接符是全站统一常量，两处读出来的句子才一致。
         definitionSeparator: kDefinitionSeparator,
         audioPlayer: _audioPlayer,
+        suspended: _dataBusy || _settling,
         onIndexChanged: _onReadIndexChanged,
         // 卡片左上角的历史圆点和上次默写时间。
         recentResults: readingId == null
             ? const <bool>[]
             : _stats.recentOf(readingId),
-        lastReviewedAt: readingId == null
-            ? null
-            : _stats.reviewedAtOf(readingId),
+        lastReviewedAt:
+            (readingId == null ? null : _stats.reviewedAtOf(readingId)) ??
+            readingWord.reviewedAt?.millisecondsSinceEpoch,
       );
     }
 
@@ -1089,15 +1203,19 @@ class _PracticePageState extends State<PracticePage> {
       onNext: _onDictationNext,
       // 卡片左上角的历史圆点和上次默写时间。
       recentResults: wordId == null ? const <bool>[] : _stats.recentOf(wordId),
-      lastReviewedAt: wordId == null ? null : _stats.reviewedAtOf(wordId),
+      lastReviewedAt:
+          (wordId == null ? null : _stats.reviewedAtOf(wordId)) ??
+          word.reviewedAt?.millisecondsSinceEpoch,
     );
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timeTimer?.cancel();
-    // 退出前把最后不足 10 秒的累计也落盘。
-    unawaited(_storage.saveModuleTime(_moduleSeconds));
+    _collectActiveTime();
+    _activeWatch.stop();
+    if (!_loading && !_dataBusy) unawaited(_persistTime());
     _settings.removeListener(_handleSettingsChanged);
     _elapsedSeconds.dispose();
     super.dispose();

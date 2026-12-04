@@ -4,13 +4,12 @@ import 'dart:convert';
 // services.dart 提供 MethodChannel：统计写进已有的设置通道，不新增数据表。
 import 'package:flutter/services.dart';
 
+import '../../../models/word.dart';
+
 ///
 /// 默写统计：每个单词的对错次数与最近复习时间。
 ///
-/// 为什么单独存一张「内存表」而不往 words 表加列：
-/// 项目约定只有一个人用、且不考虑旧数据兼容。全部数据集中塞进 settings 的
-/// 一个键里，读写都是一次性的 JSON，改动面最小，也不需要动原生 SQLite 结构。
-/// 数据在 App 启动时一次性读出，之后只在内存里改、改完立刻整张写回磁盘。
+/// 界面使用的统计快照。正式结算由原生数据库事务更新，界面只接收已提交的结果。
 ///
 class PracticeStats {
   ///
@@ -30,21 +29,39 @@ class PracticeStats {
           reviewedAt: (row['r'] as num?)?.toInt(),
           recent: _decodeRecent(row['h']),
         );
+        final streak = row['s'];
+        _streaks[id] = streak is num && streak >= 0
+            ? streak.toInt()
+            : _trailingCorrect(_rows[id]!.recent);
+        if (row['a'] is String) _attempts[id] = row['a'] as String;
       }
     } catch (_) {
       // 统计读坏了最多是「错词榜从头算」，绝不能让练习页起不来。
       // 这里不挑异常类型：JSON 语法错误、类型不符、极端嵌套都可能出现，
       // 任何一种都不值得让整页白屏。
       _rows.clear();
+      _streaks.clear();
+      _attempts.clear();
     }
   }
 
   ///
   /// JSON 里最多保留的默写历史条数。
   ///
-  /// 左上角圆点只看最近 5 条，但「连对变易」的阈值可以在设置里调大，
-  /// 所以真正落盘的历史要多留一些，才能算得出是否连续答对 N 次。
+  /// 历史用于展示；连续正确次数单独保存，不受历史长度限制。
   static const int _maxHistory = 100;
+
+  final Map<int, int> _streaks = <int, int>{};
+  final Map<int, String> _attempts = <int, String>{};
+
+  static int _trailingCorrect(List<bool> recent) {
+    var streak = 0;
+    for (final correct in recent.reversed) {
+      if (!correct) break;
+      streak += 1;
+    }
+    return streak;
+  }
 
   ///
   /// 把 JSON 里的对错历史解码成列表：'1' 是对、'0' 是错。
@@ -113,6 +130,10 @@ class PracticeStats {
   void record(int wordId, {required bool correct, required int now}) {
     final old = of(wordId);
     final recent = <bool>[...old.recent, correct];
+    _streaks[wordId] = correct
+        ? (_streaks[wordId] ?? _trailingCorrect(old.recent)) + 1
+        : 0;
+    _attempts.remove(wordId);
     _rows[wordId] = (
       correct: old.correct + (correct ? 1 : 0),
       wrong: old.wrong + (correct ? 0 : 1),
@@ -138,6 +159,8 @@ class PracticeStats {
     if (removed.isEmpty) return false;
     for (final id in removed) {
       _rows.remove(id);
+      _streaks.remove(id);
+      _attempts.remove(id);
     }
     return true;
   }
@@ -152,6 +175,8 @@ class PracticeStats {
         'r': entry.value.reviewedAt,
         // 对错历史用 1/0 串存，比数组省地方；读的时候再还原成 true/false。
         'h': entry.value.recent.map((ok) => ok ? '1' : '0').join(),
+        's': _streaks[entry.key] ?? _trailingCorrect(entry.value.recent),
+        'a': ?_attempts[entry.key],
       },
   });
 }
@@ -185,6 +210,8 @@ class PracticeStorage {
   /// 朗读续播位置在 settings 表里的键名。
   static const String readingIndexKey = 'practiceReadingIndex';
 
+  static const String readingWordIdKey = 'practiceReadingWordId';
+
   ///
   /// 临时单词编号在 settings 表里的键名（词库里点一下设为「这次就练它」）。
   static const String tempWordKey = 'practiceTempWord';
@@ -212,9 +239,16 @@ class PracticeStorage {
   /// 只查一次 settings 全表，然后就地解析成六个字段。原来的写法是六个方法
   /// 各自 invoke 一次 getSettings，启动时等于把同一张表读了六遍。
   Future<PracticeSnapshot> readSnapshot() async {
-    final rows = await _channel.invokeMapMethod<String, Object?>('getSettings');
+    final rows = await _channel.invokeMapMethod<String, Object?>(
+      'getPracticeSettings',
+    );
+    return _snapshotFromRows(rows ?? const <String, Object?>{});
+  }
+
+  PracticeSnapshot _snapshotFromRows(Map<Object?, Object?> rows) {
+    final today = _todayKey();
     String? text(String key) {
-      final row = rows?[key];
+      final row = rows[key];
       if (row is! Map) return null;
       return row['value']?.toString();
     }
@@ -222,10 +256,40 @@ class PracticeStorage {
     return PracticeSnapshot(
       stats: PracticeStats.fromJson(text(statsKey)),
       readingIndex: int.tryParse(text(readingIndexKey) ?? '') ?? 0,
+      readingWordId: int.tryParse(text(readingWordIdKey) ?? ''),
       tempWordId: int.tryParse(text(tempWordKey) ?? ''),
-      todayDictated: _parseTodayDictated(text(todayDictatedKey)),
-      moduleTime: _parseModuleTime(text(moduleTimeKey)),
-      todayOutcome: _parseTodayOutcome(text(todayOutcomeKey)),
+      todayDictated: _parseTodayDictated(text(todayDictatedKey), today),
+      moduleTime: _parseModuleTime(text(moduleTimeKey), today),
+      todayOutcome: _parseTodayOutcome(text(todayOutcomeKey), today),
+      date: today,
+    );
+  }
+
+  /// 一次事务保存整笔成绩；相同 attemptId 重试不会重复记账。
+  Future<PracticeSettlement> settleDictation({
+    required int wordId,
+    required bool correct,
+    required int threshold,
+    required DateTime now,
+    required String attemptId,
+  }) async {
+    final result = await _channel
+        .invokeMapMethod<Object?, Object?>('settleDictation', <String, Object?>{
+          'id': wordId,
+          'correct': correct,
+          'threshold': threshold,
+          'reviewed_at': now.millisecondsSinceEpoch,
+          'date': _dateKey(now),
+          'attempt_id': attemptId,
+        });
+    final word = result?['word'];
+    final settings = result?['settings'];
+    if (word is! Map || settings is! Map) {
+      throw StateError('数据库未返回完整的结算结果');
+    }
+    return PracticeSettlement(
+      word: Word.fromMap(Map<Object?, Object?>.from(word)),
+      snapshot: _snapshotFromRows(Map<Object?, Object?>.from(settings)),
     );
   }
 
@@ -248,14 +312,20 @@ class PracticeStorage {
   Future<void> saveReadingIndex(int index) =>
       _writeString(readingIndexKey, index.toString());
 
+  Future<void> saveReadingPosition(int index, int? wordId) async {
+    // 编号优先；词库增删导致下标移动时仍能找到原来的词。
+    await _writeString(readingWordIdKey, wordId?.toString() ?? '');
+    await saveReadingIndex(index);
+  }
+
   ///
   /// 保存临时单词编号；传 null 表示清除。
   Future<void> saveTempWord(int? wordId) =>
       _writeString(tempWordKey, wordId?.toString() ?? '');
 
   /// 保存今日默写表；覆盖写入，日期用保存当天的日期。
-  Future<void> saveTodayDictated(Set<int> ids) =>
-      _writeString(todayDictatedKey, '${_todayKey()}|${ids.join(",")}');
+  Future<void> saveTodayDictated(Set<int> ids, {String? date}) =>
+      _writeString(todayDictatedKey, '${date ?? _todayKey()}|${ids.join(",")}');
 
   /// 保存今天默写答对、答错的次数，日期跟着保存当天走。
   Future<void> saveTodayOutcome(int correct, int wrong) => _writeString(
@@ -268,23 +338,24 @@ class PracticeStorage {
   );
 
   /// 保存今日各模式的累计停留秒数。
-  Future<void> saveModuleTime(Map<String, int> seconds) => _writeString(
-    moduleTimeKey,
-    jsonEncode(<String, Object?>{
-      'date': _todayKey(),
-      'dictation': seconds['dictation'] ?? 0,
-      'reading': seconds['reading'] ?? 0,
-    }),
-  );
+  Future<void> saveModuleTime(Map<String, int> seconds, {String? date}) =>
+      _writeString(
+        moduleTimeKey,
+        jsonEncode(<String, Object?>{
+          'date': date ?? _todayKey(),
+          'dictation': seconds['dictation'] ?? 0,
+          'reading': seconds['reading'] ?? 0,
+        }),
+      );
 
   // ---- 解析：把 settings 表里那几个键还原成强类型 ------------------------
 
   /// 解析今日默写表；日期对不上或格式不对都当作空表。
-  Set<int> _parseTodayDictated(String? raw) {
+  Set<int> _parseTodayDictated(String? raw, String today) {
     if (raw == null || raw.isEmpty) return <int>{};
     final parts = raw.split('|');
     // 格式不对或不是今天存的，直接当空表重新开始。
-    if (parts.length != 2 || parts[0] != _todayKey()) return <int>{};
+    if (parts.length != 2 || parts[0] != today) return <int>{};
     final ids = <int>{};
     for (final piece in parts[1].split(',')) {
       final id = int.tryParse(piece);
@@ -294,11 +365,11 @@ class PracticeStorage {
   }
 
   /// 解析今日对错次数；日期不是今天就归零。
-  ({int correct, int wrong}) _parseTodayOutcome(String? raw) {
+  ({int correct, int wrong}) _parseTodayOutcome(String? raw, String today) {
     if (raw == null || raw.isEmpty) return (correct: 0, wrong: 0);
     try {
       final decoded = jsonDecode(raw);
-      if (decoded is! Map || decoded['date'] != _todayKey()) {
+      if (decoded is! Map || decoded['date'] != today) {
         return (correct: 0, wrong: 0);
       }
       final correct = (decoded['correct'] as num?)?.toInt() ?? 0;
@@ -310,12 +381,12 @@ class PracticeStorage {
   }
 
   /// 解析今日各模式停留秒数；日期不是今天就归零。
-  Map<String, int> _parseModuleTime(String? raw) {
+  Map<String, int> _parseModuleTime(String? raw, String today) {
     final fresh = <String, int>{'dictation': 0, 'reading': 0};
     if (raw == null || raw.isEmpty) return fresh;
     try {
       final decoded = jsonDecode(raw);
-      if (decoded is! Map || decoded['date'] != _todayKey()) return fresh;
+      if (decoded is! Map || decoded['date'] != today) return fresh;
       return <String, int>{
         'dictation': (decoded['dictation'] as num?)?.toInt() ?? 0,
         'reading': (decoded['reading'] as num?)?.toInt() ?? 0,
@@ -327,7 +398,10 @@ class PracticeStorage {
 
   /// 当天的日期键，形如 2026-11-30，用来区分是不是昨天的记录。
   String _todayKey() {
-    final now = DateTime.now();
+    return _dateKey(DateTime.now());
+  }
+
+  static String _dateKey(DateTime now) {
     final month = now.month.toString().padLeft(2, '0');
     final day = now.day.toString().padLeft(2, '0');
     return '${now.year}-$month-$day';
@@ -347,6 +421,8 @@ class PracticeSnapshot {
     required this.todayDictated,
     required this.moduleTime,
     required this.todayOutcome,
+    this.readingWordId,
+    this.date = '',
   });
 
   /// 默写统计表。
@@ -354,6 +430,10 @@ class PracticeSnapshot {
 
   /// 朗读续播到的下标。
   final int readingIndex;
+
+  final int? readingWordId;
+
+  final String date;
 
   /// 临时单词编号；没有就是 null。
   final int? tempWordId;
@@ -366,4 +446,11 @@ class PracticeSnapshot {
 
   /// 今日默写答对、答错的次数。
   final ({int correct, int wrong}) todayOutcome;
+}
+
+class PracticeSettlement {
+  const PracticeSettlement({required this.word, required this.snapshot});
+
+  final Word word;
+  final PracticeSnapshot snapshot;
 }

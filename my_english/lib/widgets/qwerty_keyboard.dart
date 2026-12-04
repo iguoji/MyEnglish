@@ -460,6 +460,18 @@ class _QwertyKeyboardState extends State<QwertyKeyboard> {
     return linger == _kDeleteKeyLabel ? null : linger;
   }
 
+  @override
+  void didUpdateWidget(covariant QwertyKeyboard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.enabled && !widget.enabled) {
+      _stopDeleteTimers();
+      _lingerTimer?.cancel();
+      _lingerTimer = null;
+      _lingerKey = null;
+      _touches.clear();
+    }
+  }
+
   /// 页面销毁：取消全部定时器。
   @override
   void dispose() {
@@ -505,6 +517,7 @@ class _QwertyKeyboardState extends State<QwertyKeyboard> {
       if (!touch.slidOut &&
           (event.position - touch.origin).distance > _kSlipThreshold) {
         touch.slidOut = true;
+        _stopDeleteTimers();
       }
       return;
     }
@@ -582,15 +595,18 @@ class _QwertyKeyboardState extends State<QwertyKeyboard> {
       final touch = _touches[pointer];
       // 手指已经滑走或抬起就不进入连发（抬起时定时器已被取消，
       // 这里主要防「按下后滑出、仍按住不放」的误连发）。
-      if (!mounted || touch == null || touch.slidOut) return;
+      if (!mounted || !widget.enabled || touch == null || touch.slidOut) return;
       _deleteHolding = true;
       // 进入连发的第一下立刻删一个，之后按周期继续。
       _repeatDelete();
       _repeatTimer = Timer.periodic(widget.deleteRepeatInterval, (_) {
         // 手指中途抬起 / 系统打断时立刻停发：防止后台一直删。
-        if (!mounted || !_touches.containsKey(pointer)) {
-          _repeatTimer?.cancel();
-          _repeatTimer = null;
+        final currentTouch = _touches[pointer];
+        if (!mounted ||
+            !widget.enabled ||
+            currentTouch == null ||
+            currentTouch.slidOut) {
+          _stopDeleteTimers();
           return;
         }
         _repeatDelete();
@@ -603,6 +619,7 @@ class _QwertyKeyboardState extends State<QwertyKeyboard> {
   /// 每一格都补一次震动：手指一直按着时，震动就是「删到第几个了」的节奏反馈，
   /// 和系统键盘按住退格的手感一致。
   void _repeatDelete() {
+    if (!widget.enabled) return;
     _tapFeedback();
     widget.onDeleteRepeat?.call();
     widget.onDeleteTap?.call();

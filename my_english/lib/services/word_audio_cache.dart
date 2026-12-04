@@ -1,8 +1,8 @@
 // dart:async 提供 Future 与订阅所需的 StreamSubscription，支撑异步上报与后台监听。
 import 'dart:async';
 
-// material.dart 提供 ChangeNotifier，让抽屉的离线语音入口实时刷新百分比。
-import 'package:flutter/material.dart';
+// foundation.dart 提供 ChangeNotifier 和词表比较，让缓存状态随词库安全刷新。
+import 'package:flutter/foundation.dart';
 // services.dart 提供 MethodChannel 与 EventChannel，分别用于触发预缓存和接收进度。
 import 'package:flutter/services.dart';
 
@@ -76,6 +76,12 @@ class WordAudioCache extends ChangeNotifier {
   /// 词库刷新请求代次；只有最后发起的一次原生查询可以更新当前进度。
   int _wordListGeneration = 0;
 
+  /// 每批缓存的客户端编号；事件必须属于当前批次才能更新界面。
+  int _precacheGeneration = 0;
+  int? _activePrecacheGeneration;
+  bool _refreshingWordList = false;
+  bool _resumeCachingAfterRefresh = false;
+
   ///
   /// 只读：已缓存数量。
   int get cached => _cached;
@@ -90,11 +96,14 @@ class WordAudioCache extends ChangeNotifier {
 
   ///
   /// 缓存完成比例（0.0~1.0）；总数为 0 时返回 0 避免除零。
-  double get ratio => _total == 0 ? 0.0 : _cached / _total;
+  double get ratio => _total == 0 ? 0.0 : (_cached / _total).clamp(0.0, 1.0);
+
+  /// 是否真的已覆盖词库里的每一个单词，不依赖用于显示的整数百分比。
+  bool get isComplete => _total > 0 && _cached >= _total;
 
   ///
   /// 已缓存百分比整数（0~100），供抽屉右侧展示。
-  int get percent => (ratio * 100).round();
+  int get percent => isComplete ? 100 : (ratio * 100).round().clamp(0, 99);
 
   ///
   /// 词库变化时（导入 / 新增 / 删除）刷新总数与已缓存数量。
@@ -104,14 +113,32 @@ class WordAudioCache extends ChangeNotifier {
   Future<void> setWordList(List<String> spellings) async {
     // 复制调用方数组，避免外部后续原地修改影响正在运行的缓存任务。
     final snapshot = List<String>.unmodifiable(spellings);
+    final changed = !listEquals(snapshot, _spellings);
     // 领取本次请求代次；后发请求会让此前仍在等待的请求自动失效。
     final generation = ++_wordListGeneration;
+    _refreshingWordList = true;
+    final cancelOldBatch = changed && _isCaching;
+    if (changed) {
+      // 先在 Dart 端作废旧事件，避免取消指令抵达原生前还有旧进度覆盖新词库。
+      _resumeCachingAfterRefresh = _resumeCachingAfterRefresh || _isCaching;
+      _activePrecacheGeneration = null;
+      _precacheGeneration += 1;
+      _isCaching = false;
+      _cached = 0;
+    }
     // 记录参与缓存的单词，供 start() 触发预缓存使用。
     _spellings = snapshot;
     // 总数按“单词数”计算；一个单词不是拆成美式、英式两笔。
     _total = spellings.length;
     // 询问原生当前已缓存数量，得到真实的初始百分比。
     try {
+      if (cancelOldBatch) {
+        // 空词表会递增原生批次并立即结束，取消旧任务，保留已经下载好的文件。
+        await _channel.invokeMethod<void>('precache', <String, Object?>{
+          'spellings': const <String>[],
+          'generation': _precacheGeneration,
+        });
+      }
       // 注意：原生 getCacheProgress 期望参数是一个 Map（键为 'spellings'），
       // 必须包装成 Map 而非直接传裸 List，否则 Kotlin 端 call.arguments as? Map
       // 会得到 null，把词表当成空、返回 {cached:0,total:0}，入口永远显示 0%。
@@ -135,8 +162,13 @@ class WordAudioCache extends ChangeNotifier {
       // 单元测试无原生实现时同样回退 0。
       _cached = 0;
     }
+    _refreshingWordList = false;
     // 通知抽屉刷新百分比显示。
     notifyListeners();
+    if (_resumeCachingAfterRefresh) {
+      _resumeCachingAfterRefresh = false;
+      start();
+    }
   }
 
   ///
@@ -145,14 +177,21 @@ class WordAudioCache extends ChangeNotifier {
   /// 已 100% 缓存完毕时也会直接返回，由调用方（抽屉入口）判断并提示用户，
   /// 避免进度条一闪而过造成"点了没反应"的错觉。
   void start() {
+    // 查询期间的点击保留下来，等最新词表的真实进度确认后再启动。
+    if (_refreshingWordList) {
+      _resumeCachingAfterRefresh = true;
+      return;
+    }
     // 已经在缓存则不再重复触发，避免重复创建任务。
     if (_isCaching) return;
     // 没有单词无需缓存。
     if (_spellings.isEmpty) return;
     // 已经全部缓存完毕（已缓存数达到总数）则无需再下载，直接跳过。
-    if (_total > 0 && _cached >= _total) return;
+    if (isComplete) return;
     // 订阅原生进度流（全局只订阅一次）。
     _ensureSubscribed();
+    final generation = ++_precacheGeneration;
+    _activePrecacheGeneration = generation;
     // 立即进入缓存状态，抽屉下方出现进度条。
     _isCaching = true;
     // 通知界面显示进度条并锁定状态。
@@ -162,8 +201,11 @@ class WordAudioCache extends ChangeNotifier {
       _channel
           .invokeMethod<void>('precache', <String, Object?>{
             'spellings': _spellings,
+            'generation': generation,
           })
           .catchError((Object error) {
+            if (_activePrecacheGeneration != generation) return;
+            _activePrecacheGeneration = null;
             // 通道异常时结束缓存状态，避免进度条永远卡在"进行中"。
             _isCaching = false;
             // 把状态变化告知界面。
@@ -178,6 +220,13 @@ class WordAudioCache extends ChangeNotifier {
   /// 由"清空数据"流程调用，确保删除本地单词时一并移除已下载的音频；
   /// 调用成功后抽屉入口百分比会回到 0%。通道不可用（测试/异常）时只重置本地状态。
   Future<void> clearCacheFiles() async {
+    // 清空开始后，等待中的词库查询和已发出的缓存事件都不能重新恢复旧状态。
+    _wordListGeneration += 1;
+    _precacheGeneration += 1;
+    _activePrecacheGeneration = null;
+    _refreshingWordList = false;
+    _resumeCachingAfterRefresh = false;
+    _isCaching = false;
     try {
       // 通知原生删除 word_audio 目录下的全部 mp3。
       final result = await _channel.invokeMethod<bool>('clearAudioCache');
@@ -208,19 +257,27 @@ class WordAudioCache extends ChangeNotifier {
       (dynamic event) {
         // event 是 Kotlin 推送的 Map：{cached,total,done}。
         if (event is! Map) return;
+        final generation = _activePrecacheGeneration;
+        if (generation == null) return;
+        // 原生透传客户端编号，长度相同的两份不同词库也不会串进度。
+        // 未带编号的旧通道/测试替身仍兼容，但完整应用的事件始终带编号。
+        final eventGeneration = (event['generation'] as num?)?.toInt();
+        if (eventGeneration != null && eventGeneration != generation) return;
         // 取出原生上报的三个字段；缺省时沿用本地已有值，避免跳变。
         final cached = (event['cached'] as num?)?.toInt() ?? _cached;
         final total = (event['total'] as num?)?.toInt() ?? _total;
         final done = (event['done'] as bool?) ?? false;
-        // 更新进度；只有"未完成且仍有差距"才保持在缓存中，否则收起进度条。
+        // 全渠道任务真正结束后才释放批次，词库中途变化时才能正确重开新批次。
         _cached = cached;
         _total = total;
-        _isCaching = !done && _cached < _total;
+        _isCaching = !done;
+        if (done) _activePrecacheGeneration = null;
         // 通知抽屉刷新百分比与进度条。
         notifyListeners();
       },
       // 进度流异常时结束缓存状态，不让进度条卡住。
       onError: (Object error) {
+        _activePrecacheGeneration = null;
         _isCaching = false;
         // 把状态变化告知界面。
         notifyListeners();

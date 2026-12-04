@@ -503,6 +503,10 @@ class WordAudioPlayer(
         requestGeneration += 1
         // 保存当前请求编号供异步阶段逐次核验。
         val generation = requestGeneration
+        // 请求创建时就固定缓存纪元和批次，旧请求不能在清空后借用新批次下载旧词。
+        val (prefetchBatch, prefetchCacheEpoch) = synchronized(cacheMutationLock) {
+            precacheGeneration.get() to cacheEpoch.get()
+        }
         // 停止旧播放器，并让旧 Dart Future 以“已被替换”结束。
         interruptCurrent("AUDIO_INTERRUPTED", "已开始播放另一个单词")
         // 当前调用要等到完成或失败时再回传。
@@ -521,6 +525,9 @@ class WordAudioPlayer(
         // 挑选渠道与等待下载窗口都属于文件 IO，放入播放专用后台线程。
         downloadExecutor.execute {
             try {
+                if (generation != requestGeneration || prefetchCacheEpoch != cacheEpoch.get()) {
+                    return@execute
+                }
                 // 读一次账本快照：本周期已经朗读过的渠道（只发生在主线程与播放线程，快照安全）。
                 val alreadyPlayed = synchronized(rotationLedger) {
                     rotationLedger[ledgerKey]?.toSet() ?: emptySet()
@@ -536,12 +543,24 @@ class WordAudioPlayer(
                         missing.add(channel)
                     }
                 }
+                // 升级前的口音级文件仍是有效离线音频。没有新版渠道缓存时，
+                // 把它作为虚拟渠道参与播放，与缓存百分比的兼容口径保持一致。
+                if (ready.isEmpty() && findCachedAudioFile(normalizedSpelling, accent) != null) {
+                    ready.add(LEGACY_CACHE_CHANNEL)
+                }
 
                 // 只有明确离线或处于 30 秒网络冷静期时才不发起网络请求。
                 val tryNetwork = !shouldSkipNetworkAudio()
                 // 缺缓存的渠道并发丢到后台线程池补下载（不阻塞本次点名、失败静默）。
                 if (tryNetwork && missing.isNotEmpty()) {
-                    submitBackgroundPrefetch(normalizedSpelling, accent, missing)
+                    submitBackgroundPrefetch(
+                        normalizedSpelling,
+                        accent,
+                        missing,
+                        generation,
+                        prefetchBatch,
+                        prefetchCacheEpoch,
+                    )
                 }
                 // 记录本次点播现场：哪些渠道有缓存可直接点名、哪些在后台补、本周期已读过谁。
                 AppLog.i(
@@ -586,6 +605,7 @@ class WordAudioPlayer(
                 var cycleRestarted = false
                 var pick: String?
                 synchronized(rotationLedger) {
+                    if (generation != requestGeneration) return@execute
                     val currentRead = rotationLedger[ledgerKey]?.toSet() ?: emptySet()
                     // 整轮清账判定放在点名之前，且对比的是“当下就绪全集”而非“本次就绪子集”：
                     // 否则缓存分批就绪时，只就绪一家也会立刻清账，导致同一家被连续点名两遍
@@ -599,6 +619,7 @@ class WordAudioPlayer(
                     }
                     val readAfterClear = rotationLedger[ledgerKey]?.toSet() ?: emptySet()
                     pick = rotationPool.firstOrNull { it !in readAfterClear }
+                    if (pick != null) markLedgerRead(normalizedSpelling, accent, pick)
                 }
                 if (cycleRestarted) {
                     AppLog.i("audio", "本轮渠道已全部播完，账本清空，重新从最高优先级开始")
@@ -611,7 +632,6 @@ class WordAudioPlayer(
                         "点名播放 渠道=$pick 拼写=$normalizedSpelling 口音=$accent 本轮队列=$rotationPool",
                     )
                     // 记账：点名即算“这一轮播过”，后续失败或被打断都不回滚。
-                    markLedgerRead(normalizedSpelling, accent, pick)
                     // MediaPlayer / TTS 都必须回到 Android 主线程创建和启动。
                     mainHandler.post {
                         // 若用户期间点击了其他单词，旧请求绝不突然出声。
@@ -622,7 +642,11 @@ class WordAudioPlayer(
                         } else {
                             // 播放该渠道自己的本地缓存文件。
                             startPlayer(
-                                channelCacheFile(normalizedSpelling, accent, pick),
+                                if (pick == LEGACY_CACHE_CHANNEL) {
+                                    expectedCacheFile(normalizedSpelling, accent)
+                                } else {
+                                    channelCacheFile(normalizedSpelling, accent, pick)
+                                },
                                 generation,
                             )
                         }
@@ -704,19 +728,25 @@ class WordAudioPlayer(
         spelling: String,
         accent: String,
         channels: List<String>,
+        request: Long,
+        batch: Long,
+        expectedCacheEpoch: Long,
     ) {
         for (channel in channels) {
+            if (request != requestGeneration ||
+                batch != precacheGeneration.get() ||
+                expectedCacheEpoch != cacheEpoch.get()
+            ) return
             // 同一词同一渠道的补缓存任务去重；key 用词的小写形式避免大小写差异。
             val fetchKey = "$accent|$channel|${spelling.lowercase(Locale.ROOT)}"
             if (!backgroundFetchKeys.add(fetchKey)) continue
             try {
                 // 跟随当前预缓存批次号：任务执行时若用户启动了新一轮全量预缓存，
                 // 会被同一批次的“批次已失效”校验自然接管，不会重复下载。
-                val batch = precacheGeneration.get()
                 precacheExecutor.execute {
                     try {
                         // cancelEnabled=false：补缓存不响应播放请求的取消，只受批次/清空控制。
-                        precacheResolveChannel(spelling, accent, channel, batch)
+                        precacheResolveChannel(spelling, accent, channel, batch, expectedCacheEpoch)
                     } catch (error: Throwable) {
                         // 音源缺词、断网、缓存被清空等都算正常失败，下次点击会再触发补齐。
                         // 每次失败都记渠道与原因，能看出是哪一家网络音源长期不通。
@@ -863,7 +893,11 @@ class WordAudioPlayer(
         accent: String,
         channel: String,
         generation: Long,
+        expectedCacheEpoch: Long = cacheEpoch.get(),
     ) {
+        // 旧队列任务在任何文件/网络操作前退出，不重新创建清空后的缓存目录。
+        check(generation == precacheGeneration.get()) { "预缓存批次已失效" }
+        check(expectedCacheEpoch == cacheEpoch.get()) { "音频缓存已被清空" }
         val normalized = spelling.trim()
         // 空拼写不值得请求。
         if (normalized.isEmpty()) return
@@ -879,6 +913,7 @@ class WordAudioPlayer(
             channel,
             generation,
             cancelEnabled = false,
+            expectedCacheEpoch = expectedCacheEpoch,
         )
     }
 
@@ -985,6 +1020,7 @@ class WordAudioPlayer(
         channel: String,
         generation: Long,
         cancelEnabled: Boolean,
+        expectedCacheEpoch: Long = cacheEpoch.get(),
     ): File {
         // 计算该渠道专属缓存位置。
         val target = channelCacheFile(spelling, accent, channel)
@@ -998,7 +1034,7 @@ class WordAudioPlayer(
             "无法创建音频渠道缓存目录"
         }
         // 记录下载开始时的缓存纪元；清空动作会改变它，使旧下载不能重新落正式文件。
-        val initialCacheEpoch = cacheEpoch.get()
+        val initialCacheEpoch = expectedCacheEpoch
         // 只请求被选中渠道这一个来源；失败抛 NetworkResolutionException。
         downloadToCache(
             channelUrl(spelling, accent, channel),
@@ -1368,9 +1404,11 @@ class WordAudioPlayer(
      */
     fun clearAudioCache(): Boolean {
         // 让尚未执行的预缓存任务直接退出，不再往目录里写新文件。
-        precacheGeneration.incrementAndGet()
-        // 让所有已开始下载的任务在最终替换前发现缓存已被清空。
-        cacheEpoch.incrementAndGet()
+        synchronized(cacheMutationLock) {
+            precacheGeneration.incrementAndGet()
+            // 与播放请求捕获缓存纪元互斥，取消前的请求永远携带旧纪元。
+            cacheEpoch.incrementAndGet()
+        }
         // 播放器资源由 Android 主线程管理；这里等待它完成停止后再删文件。
         stopPlaybackOnMainThread()
         // 与正式文件替换互斥，保证清空返回后没有旧下载重新写回。
@@ -1403,6 +1441,7 @@ class WordAudioPlayer(
     private fun stopPlaybackOnMainThread() {
         // 当前已经在主线程时直接停止，避免等待自己造成死锁。
         if (Looper.myLooper() == Looper.getMainLooper()) {
+            requestGeneration += 1
             interruptCurrent("AUDIO_STOPPED", "播放已停止")
             return
         }
@@ -1410,6 +1449,7 @@ class WordAudioPlayer(
         val latch = CountDownLatch(1)
         mainHandler.post {
             try {
+                requestGeneration += 1
                 interruptCurrent("AUDIO_STOPPED", "播放已停止")
             } finally {
                 // 无论播放器是否已有异常，都必须释放等待中的清空线程。

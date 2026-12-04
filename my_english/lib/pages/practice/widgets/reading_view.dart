@@ -75,6 +75,7 @@ class ReadingView extends StatefulWidget {
     required this.definitionSeparator,
     required this.audioPlayer,
     required this.onIndexChanged,
+    this.suspended = false,
     this.recentResults = const <bool>[],
     this.lastReviewedAt,
     super.key,
@@ -103,6 +104,9 @@ class ReadingView extends StatefulWidget {
 
   /// 换词时回调，交给外层持久化下标。
   final ValueChanged<int> onIndexChanged;
+
+  /// 词库维护期间临时停播，恢复后沿用用户原先的播放或暂停选择。
+  final bool suspended;
 
   /// 当前词最近 5 次默写结果，从旧到新；卡片左上角圆点用。
   final List<bool> recentResults;
@@ -150,6 +154,7 @@ class _ReadingViewState extends State<ReadingView> {
   ///
   /// 播放代次：换词、暂停、离开页面都会自增，让旧的异步朗读回调失效。
   int _generation = 0;
+  Future<void> _suspensionStop = Future<void>.value();
 
   /// 正文起始高度：让开左上角历史条和右上角眼睛按钮。
   static const double _contentTopInset = ReadingLayout.contentTopInset;
@@ -168,6 +173,28 @@ class _ReadingViewState extends State<ReadingView> {
       ? widget.words[widget.index]
       : null;
 
+  /// 数据重载会创建新的对象，只有当前词的身份或正文变化才重播。
+  static bool _sameReadingWord(Word? before, Word? after) {
+    if (identical(before, after)) return true;
+    if (before == null ||
+        after == null ||
+        before.id != after.id ||
+        before.spelling != after.spelling ||
+        before.rawMeanings.length != after.rawMeanings.length) {
+      return false;
+    }
+    for (var index = 0; index < before.rawMeanings.length; index += 1) {
+      final oldMeaning = before.rawMeanings[index];
+      final newMeaning = after.rawMeanings[index];
+      if (oldMeaning.pos != newMeaning.pos ||
+          oldMeaning.subPos != newMeaning.subPos ||
+          oldMeaning.definition != newMeaning.definition) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -175,10 +202,7 @@ class _ReadingViewState extends State<ReadingView> {
     _playing = true;
     // 等首帧渲染完再通知外层和开始播放：
     // 直接在 initState 里回调会让父级在自己 build 期间 setState，抛异常。
-    scheduleMicrotask(() {
-      if (!mounted) return;
-      _playCurrentWord();
-    });
+    _scheduleCurrentWord();
   }
 
   @override
@@ -187,15 +211,32 @@ class _ReadingViewState extends State<ReadingView> {
     // 只有真正换词才收起「按住查看」。
     // 父页面每秒为停留时长重建一次，若在这里无条件清 _peeking，
     // 按住卡片不到一秒答案就会自己缩回去。
-    if (oldWidget.index == widget.index) return;
-    _peeking = false;
-    if (!_playing) return;
-    // 外层换词（上一个/下一个）后，从头按新词播放。
+    final oldWord =
+        oldWidget.index >= 0 && oldWidget.index < oldWidget.words.length
+        ? oldWidget.words[oldWidget.index]
+        : null;
+    final contentChanged =
+        !_sameReadingWord(oldWord, _current) ||
+        oldWidget.accent != widget.accent;
+    final suspensionChanged = oldWidget.suspended != widget.suspended;
+    if (!contentChanged && !suspensionChanged) {
+      return;
+    }
+    if (contentChanged) {
+      _peeking = false;
+      _completed = 0;
+    }
+    // 维护与换词都作废旧回调，恢复播放只安排一次。
     _generation += 1;
-    _completed = 0;
     _remaining = null;
     _cancelTick();
-    scheduleMicrotask(_playCurrentWord);
+    if (widget.suspended) {
+      if (suspensionChanged) {
+        _suspensionStop = widget.audioPlayer.stop().catchError((Object _) {});
+      }
+      return;
+    }
+    if (_playing) _scheduleCurrentWord();
   }
 
   @override
@@ -213,11 +254,27 @@ class _ReadingViewState extends State<ReadingView> {
     _tickTimer = null;
   }
 
+  void _scheduleCurrentWord() {
+    final generation = _generation;
+    scheduleMicrotask(() async {
+      // 等维护时发出的停止请求完成，防止它中断恢复后的新播放。
+      await _suspensionStop;
+      if (!mounted ||
+          generation != _generation ||
+          widget.suspended ||
+          !_playing) {
+        return;
+      }
+      unawaited(_playCurrentWord());
+    });
+  }
+
   ///
   /// 播放当前词一遍；播放完成后按「遍数 → 间隔 → 读释义 → 换词」推进。
   Future<void> _playCurrentWord() async {
+    if (!mounted || widget.suspended || !_playing) return;
     final word = _current;
-    if (word == null || !_playing) return;
+    if (word == null) return;
     final generation = _generation;
     try {
       await widget.audioPlayer.playRandomChannel(word.spelling, widget.accent);
@@ -225,27 +282,42 @@ class _ReadingViewState extends State<ReadingView> {
       // 单个词发音失败（网络/引擎问题）不该让整条朗读停摆，照常推进到下一遍。
     }
     // 旧代次的回调直接丢弃，防止换词后旧词还在推进状态。
-    if (!mounted || generation != _generation || !_playing) return;
-    setState(() => _completed += 1);
+    if (!mounted ||
+        generation != _generation ||
+        widget.suspended ||
+        !_playing) {
+      return;
+    }
+    setState(() => _completed = math.min(_completed + 1, widget.repeat));
     if (_completed < widget.repeat) {
       _waitThenPlay();
       return;
     }
     // 三遍读完了：读三个随机中文含义，再换下一个词。
     await _speakMeanings(word, generation);
-    if (!mounted || generation != _generation || !_playing) return;
+    if (!mounted ||
+        generation != _generation ||
+        widget.suspended ||
+        !_playing) {
+      return;
+    }
     _advance();
   }
 
   ///
   /// 等待固定间隔后播放下一遍，每秒刷新一次倒计时显示。
   void _waitThenPlay() {
+    if (widget.suspended || !_playing) return;
+    final generation = _generation;
     var left = widget.intervalSeconds < 0 ? 0 : widget.intervalSeconds;
     setState(() => _remaining = left);
     _cancelTick();
     _tickTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       left -= 1;
-      if (!mounted) {
+      if (!mounted ||
+          generation != _generation ||
+          widget.suspended ||
+          !_playing) {
         timer.cancel();
         return;
       }
@@ -272,7 +344,12 @@ class _ReadingViewState extends State<ReadingView> {
     definitions.shuffle(_random);
     final picked = definitions.take(3).toList();
     for (final text in picked) {
-      if (generation != _generation || !_playing) return;
+      if (!mounted ||
+          generation != _generation ||
+          widget.suspended ||
+          !_playing) {
+        return;
+      }
       await widget.audioPlayer.speakText(text);
     }
   }
@@ -280,39 +357,54 @@ class _ReadingViewState extends State<ReadingView> {
   ///
   /// 换到下一个词：到末尾就回到开头（列表循环）。
   void _advance() {
+    if (!mounted || widget.suspended || !_playing || widget.words.isEmpty) {
+      return;
+    }
     setState(() {
       _completed = 0;
       _remaining = null;
     });
     final next = (widget.index + 1) % widget.words.length;
-    widget.onIndexChanged(next);
+    _changeIndex(next);
+  }
+
+  /// 只有一个词时索引不会变化，仍需主动安排下一轮朗读。
+  void _changeIndex(int index) {
+    if (widget.suspended) return;
+    widget.onIndexChanged(index);
+    if (index == widget.index && _playing) {
+      _scheduleCurrentWord();
+    }
   }
 
   ///
   /// 上一个词。
   void _previous() {
+    if (widget.suspended || widget.words.isEmpty) return;
     _generation += 1;
     _cancelTick();
     _completed = 0;
     _remaining = null;
     final prev = (widget.index - 1 + widget.words.length) % widget.words.length;
-    widget.onIndexChanged(prev);
+    _changeIndex(prev);
   }
 
   ///
   /// 下一个词。
   void _next() {
+    if (widget.suspended || widget.words.isEmpty) return;
     _generation += 1;
     _cancelTick();
     _completed = 0;
     _remaining = null;
     final next = (widget.index + 1) % widget.words.length;
-    widget.onIndexChanged(next);
+    _changeIndex(next);
   }
 
   ///
   /// 播放 / 暂停切换。
   void _togglePlay() {
+    if (widget.suspended) return;
     if (_playing) {
       // 暂停：自增代次让在途朗读失效，停表并停止声音。
       _generation += 1;
@@ -322,7 +414,7 @@ class _ReadingViewState extends State<ReadingView> {
       unawaited(widget.audioPlayer.stop());
     } else {
       _playing = true;
-      scheduleMicrotask(_playCurrentWord);
+      _scheduleCurrentWord();
     }
     setState(() {});
   }

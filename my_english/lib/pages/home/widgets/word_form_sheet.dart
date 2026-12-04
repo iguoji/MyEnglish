@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 // 引入设计稿色板令牌。
 import '../../../common/theme.dart';
+import '../../../common/toast.dart';
 
 // 首页专属尺寸表：本组件的宽高从这里取名字，数值继承设计令牌总表。
 import 'drawer_layout.dart';
@@ -254,13 +255,25 @@ class _WordFormSheetState extends State<_WordFormSheet> {
   Future<void> _submit(bool continueAdding) async {
     // 上一次提交尚未结束时忽略重复点击。
     if (_isSubmitting) return;
+    if (_spelling.text.trim().isNotEmpty &&
+        !RegExp(r'[A-Za-z]').hasMatch(_spelling.text)) {
+      Toast.show(context, '单词拼写至少需要一个英文字母');
+      return;
+    }
     // 组装结果；拼写为空时静默忽略（按钮也已用透明度提示）。
     final result = _buildResult(continueAdding);
     if (result == null) return;
     // 立即锁定两个提交按钮，保证同一份表单结果只写入一次。
     setState(() => _isSubmitting = true);
     // 交给首页执行 Store 操作。
-    await widget.onSubmit(result);
+    try {
+      await widget.onSubmit(result);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _isSubmitting = false);
+      Toast.show(context, '保存单词失败，输入内容已保留，请稍后重试');
+      return;
+    }
     // 提交期间面板可能已被关闭。
     if (!mounted) return;
     // 提交并继续：清空拼写与释义，保留分组选择。
@@ -761,7 +774,10 @@ class _WordFormSheetState extends State<_WordFormSheet> {
             height: WordFormLayout.meaningInputHeight,
             decoration: BoxDecoration(
               // 与白底卡片、候选词、描边按钮同一档控件描边。
-              border: Border.all(color: tokens.rowBorder, width: AppStroke.thin),
+              border: Border.all(
+                color: tokens.rowBorder,
+                width: AppStroke.thin,
+              ),
               borderRadius: BorderRadius.circular(AppRadius.roundedLg),
             ),
             child: Row(

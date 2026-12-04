@@ -486,7 +486,7 @@ class _DrawerOfflineSpeech extends StatelessWidget {
               // 点击逻辑：已 100% 缓存则提示用户，否则启动后台批量缓存。
               onTap: () {
                 // 已经全部缓存完毕时不再重复下载，直接给一句提示即可。
-                if (cache.percent >= 100) {
+                if (cache.isComplete) {
                   // Toast 基于根 Overlay，层级高于 Drawer，不被遮挡。
                   Toast.show(context, '离线语音已缓存完整');
                   return;

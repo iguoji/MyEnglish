@@ -10,6 +10,8 @@ import 'package:flutter/services.dart';
 
 // 引入全局设计令牌（颜色、图标、间距、时长）。
 import '../../../common/theme.dart';
+import '../../../common/toast.dart';
+import '../../../services/app_log.dart';
 // 引入听音辨义同款组件：大圆扬声器、播音胶囊、词性含义面板、四选一候选。
 import '../../../widgets/audio_speaker_button.dart';
 import '../../../widgets/audio_playback_capsule.dart';
@@ -175,6 +177,7 @@ class DictationView extends StatefulWidget {
   @override
   State<DictationView> createState() => _DictationViewState();
 }
+
 class _DictationViewState extends State<DictationView>
     with TickerProviderStateMixin {
   /// 当前阶段：先拼单词，再选释义。
@@ -222,7 +225,6 @@ class _DictationViewState extends State<DictationView>
   late final AnimationController _cardInController;
   late final AnimationController _cardDoneController;
   late final AnimationController _cardDealController;
-  Timer? _cardDealTimer;
   bool _isDealing = false;
 
   /// 入场动画只安排一次；MediaQuery 要等组件挂载后才能读。
@@ -291,13 +293,18 @@ class _DictationViewState extends State<DictationView>
     );
     _cardDoneController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: DictationCardLayout.doneDurationMs),
+      duration: const Duration(
+        milliseconds: DictationCardLayout.doneDurationMs,
+      ),
     );
     _cardDealController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: DictationCardLayout.dealDurationMs),
+      duration: const Duration(
+        milliseconds: DictationCardLayout.dealDurationMs,
+      ),
     );
     _autoFillNonLetters();
+    _advancePrefilledWord();
   }
 
   @override
@@ -323,7 +330,6 @@ class _DictationViewState extends State<DictationView>
     _unlockTimer?.cancel();
     _advanceTimer?.cancel();
     _answerTimer?.cancel();
-    _cardDealTimer?.cancel();
     _shakeController.dispose();
     _cardInController.dispose();
     _cardDoneController.dispose();
@@ -349,6 +355,14 @@ class _DictationViewState extends State<DictationView>
       _typedEntryTokens.add(-1);
       index += 1;
     }
+  }
+
+  /// 兼容旧词库中没有英文字母的内容，避免整词已自动填满却无法继续。
+  void _advancePrefilledWord() {
+    if (!_isFilled) return;
+    scheduleMicrotask(() {
+      if (mounted && !_isCurrentWordComplete) _onWordSolved();
+    });
   }
 
   /// 敲一个字母：先照常填入，整词填满后才统一自检。
@@ -396,6 +410,12 @@ class _DictationViewState extends State<DictationView>
     _inputLocked = true;
     if (!mounted) return;
     _currentWrong += 1;
+    AppLog.i(
+      'practice',
+      '拼写答错 wordId=${widget.word.id} '
+          'word=${widget.word.spelling} input=${_typedLetters.join()} '
+          'wrong=$_currentWrong',
+    );
     setState(() {
       _showWrongFeedback = true;
       _showCorrectFeedback = false;
@@ -447,6 +467,7 @@ class _DictationViewState extends State<DictationView>
       },
     );
   }
+
   ///
   /// 给当前释义配四个候选：一条正确答案，加三条从词库其它词里挑的释义。
   /// 顺序每次洗牌，和听音辨义「四选一」的观感一致。
@@ -455,7 +476,11 @@ class _DictationViewState extends State<DictationView>
   /// 查一遍重，词库上千词、每题又有好几条释义时，点击后那一下会明显卡顿。
   List<String> _buildOptions() {
     final answer = _currentMeaning?.definition.trim() ?? '';
-    final seen = <String>{answer};
+    // 本词的其它正确释义也不能成为错项，尤其同词性多义项无法靠空位区分。
+    final seen = <String>{
+      answer,
+      for (final meaning in _flatMeanings) meaning.definition.trim(),
+    };
     final pool = <String>[];
     for (final word in widget.allWords) {
       if (word.id == widget.word.id) continue;
@@ -489,6 +514,13 @@ class _DictationViewState extends State<DictationView>
     }
     if (text != _currentMeaning?.definition.trim()) {
       _currentWrong += 1;
+      AppLog.i(
+        'practice',
+        '释义答错 wordId=${widget.word.id} '
+            'word=${widget.word.spelling} meaningIndex=$_meaningIndex '
+            'selected=$text expected=${_currentMeaning?.definition} '
+            'options=$_options wrong=$_currentWrong',
+      );
       unawaited(HapticFeedback.heavyImpact());
       if (!mounted) return;
       setState(() => _wrongOptions.add(text));
@@ -570,25 +602,26 @@ class _DictationViewState extends State<DictationView>
     _cardDoneController.reset();
     _cardDealController.reset();
     _cardInController.forward(from: 0);
+    _advancePrefilledWord();
     widget.onPlayTap();
   }
 
   ///
-  /// 「下一题」：先把当前顶牌往左上发出去，动画结束后再让外层换词。
-  /// 外层换 Key 重建题卡，新卡会自己播一次入场动画，形成连续换牌。
-  void _goToNextWord() {
+  /// 「下一题」：发牌同时开始保存，外层保存完成并等动画结束后再换词。
+  /// 保存失败时复原完成态，保留结果供用户重试。
+  Future<void> _goToNextWord() async {
     if (!_isCurrentWordComplete || _isDealing) return;
     unawaited(HapticFeedback.lightImpact());
     setState(() => _isDealing = true);
     _cardDealController.forward(from: 0);
-    _cardDealTimer?.cancel();
-    _cardDealTimer = Timer(
-      const Duration(milliseconds: DictationCardLayout.dealDurationMs),
-      () {
-        if (!mounted) return;
-        unawaited(widget.onNext());
-      },
-    );
+    try {
+      await widget.onNext();
+    } catch (_) {
+      if (!mounted) return;
+      _cardDealController.reset();
+      setState(() => _isDealing = false);
+      Toast.show(context, '本题记录未保存，请再点一次下一题');
+    }
   }
 
   ///
@@ -672,6 +705,7 @@ class _DictationViewState extends State<DictationView>
       tokens: tokens,
     );
   }
+
   /// 拼写阶段的正文：大圆扬声器 →「这个单词是？」→ 提示语 → 答案槽位。
   /// 答错后的错误次数统一放到白卡底部提示区显示。
   List<Widget> _buildWordStage(TextTheme textTheme) => [

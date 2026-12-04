@@ -43,9 +43,8 @@ typedef PickedWord = ({Word word, PickKind kind, bool fallback});
 class WordPicker {
   ///
   /// 创建引擎：[allWords] 是全部有效词，[stats] 提供对错与复习时间。
-  WordPicker({required List<Word> allWords, required PracticeStats stats})
-    : _all = List<Word>.unmodifiable(allWords),
-      _stats = stats;
+  WordPicker({required List<Word> allWords, required this._stats})
+    : _all = List<Word>.unmodifiable(allWords);
 
   ///
   /// 不可变的词库快照；排序只产生新列表，绝不改动原顺序。
@@ -129,8 +128,10 @@ class WordPicker {
     final aNet = _stats.netWrongOf(aId);
     final bNet = _stats.netWrongOf(bId);
     // 复习时间：没练过的词（null）当成最久没复习，排在最前。
-    final aAt = _stats.reviewedAtOf(aId) ?? 0;
-    final bAt = _stats.reviewedAtOf(bId) ?? 0;
+    final aAt =
+        _stats.reviewedAtOf(aId) ?? a.reviewedAt?.millisecondsSinceEpoch ?? 0;
+    final bAt =
+        _stats.reviewedAtOf(bId) ?? b.reviewedAt?.millisecondsSinceEpoch ?? 0;
 
     // 升降序统一用一个小工具：asc 为 true 时小的在前，否则大的在前。
     int by(num left, num right, {required bool asc}) =>

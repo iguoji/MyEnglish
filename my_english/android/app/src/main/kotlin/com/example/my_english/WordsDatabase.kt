@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import java.math.BigDecimal
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -19,6 +20,11 @@ class WordsDatabase(context: Context, dbName: String = DATABASE_NAME) :
     SQLiteOpenHelper(context, dbName, null, 1) {
     companion object {
         private const val DATABASE_NAME = "my_english_v3.db"
+        private const val MAX_DART_TIMESTAMP = 8640000000000000L
+        private val practiceKeys = listOf(
+            "practiceStats", "practiceReadingIndex", "practiceReadingWordId", "practiceTempWord",
+            "practiceTodayDictated", "practiceModuleTime", "practiceTodayOutcome",
+        )
 
         /** 业务表清单：备份导入导出都按这个顺序走。 */
         val tables = listOf("settings", "words", "word_meanings")
@@ -134,6 +140,12 @@ class WordsDatabase(context: Context, dbName: String = DATABASE_NAME) :
         "SELECT key,value,type FROM settings WHERE deleted_at IS NULL ORDER BY key",
     ).associate { it["key"].toString() to mapOf("value" to it["value"], "type" to it["type"]) }
 
+    /** 练习页只读取自己的小份快照，不搬运其它设置或历史会话。 */
+    fun getPracticeSettings(): Map<String, Any?> = rows(
+        "SELECT key,value,type FROM settings WHERE deleted_at IS NULL AND key IN (" + marks(practiceKeys.size) + ") ORDER BY key",
+        practiceKeys,
+    ).associate { it["key"].toString() to mapOf("value" to it["value"], "type" to it["type"]) }
+
     fun setSetting(key: String, value: String, type: String) {
         require(key.isNotBlank()) { "无效的偏好设置名称" }
         if (type == "json") decode(value)
@@ -199,7 +211,65 @@ class WordsDatabase(context: Context, dbName: String = DATABASE_NAME) :
      */
     fun updateWordProgress(id: Long, difficulty: Long, reviewedAt: Long?): Int {
         require(difficulty >= 0) { "难度不能小于零" }
-        return update("words", id, mapOf("difficulty" to difficulty, "reviewed_at" to reviewedAt))
+        reviewedAt?.let { timestamp(it, "reviewed_at") }
+        val changed = writableDatabase.update(
+            "words", values(mapOf("difficulty" to difficulty, "reviewed_at" to reviewedAt,
+                "updated_at" to System.currentTimeMillis())),
+            "id=? AND deleted_at IS NULL", arrayOf(id.toString()),
+        )
+        require(changed == 1) { "单词已不存在，无法保存练习结果" }
+        return changed
+    }
+
+    /**
+     * 一次默写只提交一次事务：难度、历史、今日名单与正误同时成功或同时撤回。
+     * a 保存该词最近一次提交的身份；网络/通道回复丢失后重试不会再次记账。
+     */
+    fun settleDictation(payload: Map<*, *>): Map<String, Any?> = transaction {
+        val id = integer(payload["id"], "id", minimum = 1)
+        val correct = payload["correct"] as? Boolean ?: error("correct 必须是布尔值")
+        val threshold = integer(payload["threshold"], "threshold", minimum = 1)
+        val reviewedAt = timestamp(payload["reviewed_at"], "reviewed_at")
+        val date = calendarDate(payload["date"], "date")
+        val attemptId = payload["attempt_id"] as? String ?: error("attempt_id 必须是文本")
+        require(attemptId.isNotBlank()) { "attempt_id 不能为空" }
+        val word = rows("SELECT * FROM words WHERE id=? AND deleted_at IS NULL", listOf(id))
+            .singleOrNull() ?: error("单词已不存在，无法结算")
+        val settings = getPracticeSettings()
+        fun text(key: String): String? = (settings[key] as? Map<*, *>)?.get("value") as? String
+        val stats = parsePracticeStats(text("practiceStats"))
+        val old = stats[id.toString()] ?: linkedMapOf("c" to 0L, "w" to 0L, "r" to null, "h" to "", "s" to 0L)
+        if (old["a"] == attemptId) {
+            return@transaction mapOf("word" to readWords(listOf(word)).single(), "settings" to settings)
+        }
+        // 先解析全部将要改写的值；任何损坏都在第一条写入前报告。
+        val (savedDate, savedIds) = parseTodayDictated(text("practiceTodayDictated"))
+        val savedOutcome = parseTodayOutcome(text("practiceTodayOutcome"))
+        val todayIds = if (savedDate == date) savedIds else linkedSetOf()
+        val todayCorrect = if (savedOutcome["date"] == date) savedOutcome["correct"] as Long else 0L
+        val todayWrong = if (savedOutcome["date"] == date) savedOutcome["wrong"] as Long else 0L
+        val streak = if (correct) Math.addExact(old["s"] as Long, 1L) else 0L
+        val difficultyBefore = integer(word["difficulty"], "单词难度", minimum = 0)
+        val difficulty = if (!correct) Math.addExact(difficultyBefore, 1L)
+            else if (streak >= threshold && difficultyBefore > 0) difficultyBefore - 1 else difficultyBefore
+        val nextCorrect = Math.addExact(old["c"] as Long, if (correct) 1L else 0L)
+        val nextWrong = Math.addExact(old["w"] as Long, if (correct) 0L else 1L)
+        val outcome = mapOf("date" to date,
+            "correct" to Math.addExact(todayCorrect, if (correct) 1L else 0L),
+            "wrong" to Math.addExact(todayWrong, if (correct) 0L else 1L))
+        stats[id.toString()] = old.toMutableMap().apply {
+            put("c", nextCorrect); put("w", nextWrong); put("r", reviewedAt)
+            put("h", ((old["h"] as String) + if (correct) "1" else "0").takeLast(100))
+            put("s", streak); put("a", attemptId)
+        }
+        val liveIds = rows("SELECT id FROM words WHERE deleted_at IS NULL").map { it.long("id").toString() }.toHashSet()
+        stats.keys.retainAll(liveIds)
+        todayIds.add(id)
+        updateWordProgress(id, difficulty, reviewedAt)
+        putSetting("practiceStats", encode(stats), "string")
+        putSetting("practiceTodayDictated", date + "|" + todayIds.joinToString(","), "string")
+        putSetting("practiceTodayOutcome", encode(outcome), "string")
+        mapOf("word" to getWordsByIds(listOf(id)).single(), "settings" to getPracticeSettings())
     }
 
     private fun wordFields(payload: Map<*, *>): Map<String, Any?> {
@@ -250,33 +320,184 @@ class WordsDatabase(context: Context, dbName: String = DATABASE_NAME) :
      * 任何字段或外键有问题都整体回滚，绝不悄悄跳过坏行后报告成功。
      */
     fun importData(data: Map<*, *>) {
-        require((data["version"] as? Number)?.toInt() == 3) { "请导入新版格式（version=3），旧备份需要先转换" }
+        require(integer(data["version"], "version") == 3L) { "请导入新版格式（version=3），旧备份需要先转换" }
         require(data["time_unit"] == null || data["time_unit"] == "milliseconds") { "时间单位必须为 milliseconds" }
         val prepared = linkedMapOf<String, List<Map<String, Any?>>>()
         for (table in tables) {
             val source = data[table] as? List<*> ?: error("备份缺少 " + table + " 数组")
             val columns = rows("PRAGMA table_info(" + table + ")").map { it["name"].toString() }.toSet()
+            val ids = hashSetOf<Long>()
             prepared[table] = source.mapIndexed { index, value ->
+                val label = table + " 第 " + (index + 1) + " 行"
                 val row = value as? Map<*, *> ?: error(table + " 第 " + (index + 1) + " 行不是对象")
-                require(row.keys.all { it is String && it in columns }) { table + " 第 " + (index + 1) + " 行含未知字段" }
+                require(row.keys.all { it is String && it in columns }) { label + "含未知字段" }
                 val result = row.entries.associate { it.key.toString() to it.value }.toMutableMap()
-                require((result["id"] as? Number)?.toLong()?.let { it > 0 } == true) { table + " 第 " + (index + 1) + " 行编号无效" }
+                val id = integer(result["id"], label + ".id", minimum = 1)
+                require(ids.add(id)) { label + "编号重复" }
+                result["id"] = id
                 for (column in arrayColumns[table] ?: emptySet()) {
                     // 完整恢复保留原顺序和重复元素；音节等列表不能按候选词去重。
-                    if (result[column] != null) result[column] = textArray(result[column])
+                    if (column in result) {
+                        val array = result[column]
+                        require(array is List<*> && array.all { it is String }) { label + "." + column + " 必须是文本数组" }
+                        result[column] = array
+                    }
                 }
                 for (column in listOf("created_at", "updated_at", "deleted_at", "reviewed_at")) {
-                    if (column in columns && result[column] != null) require(result[column] is Number && (result[column] as Number).toDouble() == (result[column] as Number).toLong().toDouble()) { table + "." + column + " 必须是毫秒整数" }
+                    if (column in columns && result[column] != null) result[column] = timestamp(result[column], label + "." + column)
+                    if (column == "created_at" || column == "updated_at") {
+                        require(column !in result || result[column] != null) { label + "." + column + " 不能为空" }
+                    }
                 }
-                if (table == "settings" && result["type"] == "json") decode(result["value"]?.toString() ?: error("设置缺少 value"))
+                when (table) {
+                    "words" -> {
+                        nonblankText(result["spelling"], label + ".spelling")
+                        if ("difficulty" in result) result["difficulty"] = integer(result["difficulty"], label + ".difficulty", minimum = 0)
+                    }
+                    "word_meanings" -> {
+                        result["word_id"] = integer(result["word_id"], label + ".word_id", minimum = 1)
+                        nonblankText(result["definition"], label + ".definition")
+                        for (column in listOf("pos", "sub_pos")) require(result[column] == null || result[column] is String) { label + "." + column + " 必须是文本或空值" }
+                        if ("sort" in result) result["sort"] = integer(result["sort"], label + ".sort")
+                    }
+                    "settings" -> {
+                        val key = nonblankText(result["key"], label + ".key")
+                        val settingValue = result["value"] as? String ?: error(label + ".value 必须是文本")
+                        val type = result["type"] as? String ?: error(label + ".type 必须是文本")
+                        validateSettingValue(key, settingValue, type)
+                    }
+                }
                 result
             }
+        }
+        val wordIds = prepared.getValue("words").map { it["id"] as Long }.toHashSet()
+        require(prepared.getValue("word_meanings").all { it["word_id"] in wordIds }) { "备份释义指向不存在的单词" }
+        val settingKeys = hashSetOf<String>()
+        for (setting in prepared.getValue("settings")) {
+            if (setting["deleted_at"] == null) require(settingKeys.add(setting["key"] as String)) { "备份存在重复的有效设置名称" }
         }
         transaction {
             writableDatabase.execSQL("PRAGMA defer_foreign_keys = ON")
             for (table in tables.asReversed()) writableDatabase.delete(table, null, null)
             for ((table, source) in prepared) for (row in source) insert(table, row)
             require(rows("PRAGMA foreign_key_check").isEmpty()) { "备份存在无法对应的编号" }
+        }
+    }
+
+    /** 先收窄为整数，禁止 SQLite 把文本或小数悄悄存进 INTEGER 列。 */
+    private fun integer(value: Any?, label: String, minimum: Long = Long.MIN_VALUE, maximum: Long = Long.MAX_VALUE): Long {
+        val number = when (value) {
+            is Byte, is Short, is Int, is Long -> (value as Number).toLong()
+            is Float, is Double -> try { BigDecimal(value.toString()).longValueExact() }
+                catch (_: NumberFormatException) { error(label + " 必须是有限整数") }
+                catch (_: ArithmeticException) { error(label + " 必须是有效整数") }
+            else -> error(label + " 必须是整数")
+        }
+        require(number in minimum..maximum) { label + " 超出允许范围" }
+        return number
+    }
+
+    private fun timestamp(value: Any?, label: String): Long =
+        integer(value, label, -MAX_DART_TIMESTAMP, MAX_DART_TIMESTAMP)
+
+    private fun nonblankText(value: Any?, label: String): String {
+        val text = value as? String ?: error(label + " 必须是文本")
+        require(text.isNotBlank()) { label + " 不能为空" }
+        return text
+    }
+
+    /** 固定四位年、真实公历日期，拒绝 2 月 30 日等自动进位的日期。 */
+    private fun calendarDate(value: Any?, label: String): String {
+        val text = value as? String ?: error(label + " 必须是日期文本")
+        require(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}").matches(text)) { label + " 必须采用 yyyy-MM-dd" }
+        val year = text.substring(0, 4).toInt()
+        val month = text.substring(5, 7).toInt()
+        val day = text.substring(8, 10).toInt()
+        require(year in 1..9999 && month in 1..12) { label + " 日期无效" }
+        val leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+        val days = listOf(31, if (leap) 29 else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+        require(day in 1..days[month - 1]) { label + " 日期无效" }
+        return text
+    }
+
+    /** 统计损坏必须明确报错，不能把历史当作空表覆盖。兼容尚未保存 s/a 的旧行。 */
+    private fun parsePracticeStats(source: String?): MutableMap<String, MutableMap<String, Any?>> {
+        if (source == null) return linkedMapOf()
+        val decoded = completeJson(source) as? Map<*, *> ?: error("默写历史必须是对象")
+        val result = linkedMapOf<String, MutableMap<String, Any?>>()
+        for ((key, value) in decoded) {
+            val idText = key as? String ?: error("默写历史编号必须是文本")
+            val id = idText.toLongOrNull()
+            require(id != null && id > 0 && id.toString() == idText) { "默写历史编号无效" }
+            val row = value as? Map<*, *> ?: error("单词 " + idText + " 的默写历史必须是对象")
+            require(row.keys.all { it is String }) { "默写历史字段名必须是文本" }
+            val correct = if ("c" in row) integer(row["c"], "历史正确次数", minimum = 0) else 0L
+            val wrong = if ("w" in row) integer(row["w"], "历史错误次数", minimum = 0) else 0L
+            val history = if ("h" in row) row["h"] as? String ?: error("默写历史 h 必须是文本") else ""
+            require(history.length <= 100 && history.all { it == '0' || it == '1' }) { "默写历史 h 格式不正确" }
+            require(correct >= history.count { it == '1' } && wrong >= history.count { it == '0' }) { "默写历史次数与 h 不一致" }
+            val trailing = history.takeLastWhile { it == '1' }.length.toLong()
+            val streak = if ("s" in row) integer(row["s"], "连续正确次数", minimum = 0) else trailing
+            require(streak <= correct && streak >= trailing && ('0' !in history || streak == trailing)) { "连续正确次数与默写历史不一致" }
+            val reviewedAt = row["r"]?.let { timestamp(it, "历史复习时间") }
+            if ("a" in row) nonblankText(row["a"], "历史 attempt_id")
+            result[idText] = row.entries.associate { it.key as String to it.value }.toMutableMap().apply {
+                put("c", correct); put("w", wrong); put("r", reviewedAt); put("h", history); put("s", streak)
+            }
+        }
+        return result
+    }
+
+    private fun parseTodayDictated(source: String?): Pair<String?, LinkedHashSet<Long>> {
+        if (source == null) return null to linkedSetOf()
+        val parts = source.split('|')
+        require(parts.size == 2) { "今日已默写名单格式不正确" }
+        val date = calendarDate(parts[0], "今日已默写日期")
+        val ids = linkedSetOf<Long>()
+        if (parts[1].isNotEmpty()) for (piece in parts[1].split(',')) {
+            val id = piece.toLongOrNull()
+            require(id != null && id > 0) { "今日已默写编号无效" }
+            ids.add(id)
+        }
+        return date to ids
+    }
+
+    private fun parseTodayOutcome(source: String?): Map<String, Any?> {
+        if (source == null) return mapOf("date" to null, "correct" to 0L, "wrong" to 0L)
+        val row = completeJson(source) as? Map<*, *> ?: error("今日正误统计必须是对象")
+        return mapOf("date" to calendarDate(row["date"], "今日正误日期"),
+            "correct" to integer(row["correct"], "今日正确次数", minimum = 0),
+            "wrong" to integer(row["wrong"], "今日错误次数", minimum = 0))
+    }
+
+    private fun completeJson(source: String): Any? {
+        require(source.isNotBlank()) { "JSON 设置不能为空" }
+        val parser = JSONTokener(source)
+        val value = parser.nextValue()
+        require(parser.nextClean() == '\u0000') { "JSON 设置包含多余内容" }
+        return unwrap(value)
+    }
+
+    private fun validateSettingValue(key: String, value: String, type: String) {
+        when (type) {
+            "string" -> Unit
+            "int" -> require(value.toLongOrNull() != null) { key + " 必须是整数文本" }
+            "double" -> require(value.toDoubleOrNull()?.isFinite() == true) { key + " 必须是有限数字文本" }
+            "bool" -> require(value in setOf("true", "false", "0", "1")) { key + " 必须是布尔值文本" }
+            "json" -> completeJson(value)
+            else -> error("未知设置类型：" + type)
+        }
+        when (key) {
+            "practiceStats" -> parsePracticeStats(value)
+            "practiceTodayDictated" -> parseTodayDictated(value)
+            "practiceTodayOutcome" -> parseTodayOutcome(value)
+            "practiceModuleTime" -> {
+                val row = completeJson(value) as? Map<*, *> ?: error("练习时长必须是对象")
+                calendarDate(row["date"], "练习时长日期")
+                for (mode in listOf("dictation", "reading")) integer(row[mode], "练习时长 " + mode, minimum = 0)
+            }
+            "practiceReadingIndex" -> require(value.toLongOrNull()?.let { it >= 0 } == true) { "朗读位置必须是非负整数" }
+            "practiceReadingWordId", "practiceTempWord" -> require(value.isEmpty() || value.toLongOrNull()?.let { it > 0 } == true) { key + " 必须是有效编号或空文本" }
         }
     }
 
