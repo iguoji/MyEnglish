@@ -28,19 +28,19 @@ class AppInfo {
   ///
   /// @var String
   ///
-  static const String version = '3.0.2';
+  static const String version = '3.0.3';
 
   ///
   /// 构建号（pubspec.yaml `version` 字段的 `+N` 段，0 表示未设置）。
   ///
   /// @var String
   ///
-  static const String buildNumber = '72';
+  static const String buildNumber = '73';
 
   ///
   /// 完整的 `version+buildNumber` 字符串，便于单一展示。
   ///
   /// @var String
   ///
-  static const String fullVersion = '3.0.2+72';
+  static const String fullVersion = '3.0.3+73';
 }
